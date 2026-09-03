@@ -1,0 +1,15 @@
+{
+  "name": "agent-stage",
+  "description": "Browser companion for CLI coding agents — streaming logs and previews.",
+  "owner": {
+    "name": "paran01d"
+  },
+  "plugins": [
+    {
+      "name": "agent-stage",
+      "description": "Stream background command logs and browser-shaped output (markdown, HTML, JSON, images, diffs, preview URLs) to a local web UI. Use when running long commands or showing data that is better in a browser.",
+      "source": "./plugin",
+      "category": "productivity"
+    }
+  ]
+}

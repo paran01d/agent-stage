@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v stage >/dev/null 2>&1 && stage url >/dev/null 2>&1 || true"
+          }
+        ]
+      }
+    ]
+  }
+}

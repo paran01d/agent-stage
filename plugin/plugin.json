@@ -1,0 +1,10 @@
+{
+  "name": "agent-stage",
+  "version": "0.1.0",
+  "description": "Stream background command logs and browser-shaped output to a local web UI.",
+  "author": {
+    "name": "paran01d"
+  },
+  "license": "MIT",
+  "keywords": ["logs", "browser", "background", "preview", "terminal", "companion"]
+}
