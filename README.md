@@ -9,6 +9,10 @@ agent  --stage run / stage show-->  127.0.0.1:9847  -->  your browser
          (stdout still teed)
 ```
 
+![Streaming an okteto / Next.js log, grouped by Grok session](docs/screenshots/logs.png)
+
+![Markdown with a table and mermaid diagram](docs/screenshots/markdown.png)
+
 ## Install
 
 ```bash
