@@ -1,0 +1,808 @@
+const state = {
+  streams: new Map(),
+  selected: null,
+  group: null,
+  follow: true,
+  filter: "",
+  seq: new Map(),
+  logText: "",
+};
+
+const els = {
+  conn: document.getElementById("conn"),
+  count: document.getElementById("count"),
+  list: document.getElementById("stream-list"),
+  railEmpty: document.getElementById("rail-empty"),
+  empty: document.getElementById("empty"),
+  pane: document.getElementById("pane"),
+  title: document.getElementById("title"),
+  subtitle: document.getElementById("subtitle"),
+  view: document.getElementById("view"),
+  status: document.getElementById("status-line"),
+  follow: document.getElementById("follow"),
+  search: document.getElementById("search"),
+  searchWrap: document.getElementById("search-wrap"),
+  copy: document.getElementById("copy"),
+  raw: document.getElementById("raw"),
+  dismiss: document.getElementById("dismiss"),
+  help: document.getElementById("help"),
+  clearEnded: document.getElementById("clear-ended"),
+  sessionBar: document.getElementById("session-bar"),
+};
+
+function byCreated(a, b) {
+  return new Date(b.created_at) - new Date(a.created_at);
+}
+
+function parseHash() {
+  const raw = location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(raw);
+  return { s: params.get("s"), g: params.get("g") };
+}
+
+function hashId() {
+  return parseHash().s;
+}
+
+function setHash(id, group) {
+  const p = new URLSearchParams();
+  const g = group !== undefined ? group : state.group;
+  if (g) p.set("g", g);
+  if (id) p.set("s", id);
+  const q = p.toString();
+  const next = q ? `#${q}` : "#";
+  if (location.hash !== next) history.replaceState(null, "", next);
+}
+
+function sessionKey(st) {
+  return st.session_id || st.meta?.session_id || "";
+}
+
+function sessionLabel(st) {
+  return st.session_title || st.meta?.session_title || (sessionKey(st) ? sessionKey(st).slice(0, 8) : "Ungrouped");
+}
+
+function sessionGroups() {
+  const map = new Map();
+  for (const st of ordered()) {
+    const k = sessionKey(st);
+    if (!map.has(k)) {
+      map.set(k, { id: k, title: sessionLabel(st), count: 0, latest: st.updated_at || st.created_at, running: 0 });
+    }
+    const g = map.get(k);
+    g.count++;
+    if (st.status === "running") g.running++;
+    const t = st.updated_at || st.created_at;
+    if (new Date(t) > new Date(g.latest)) {
+      g.latest = t;
+      g.title = sessionLabel(st);
+    }
+  }
+  return [...map.values()].sort((a, b) => new Date(b.latest) - new Date(a.latest));
+}
+
+function visibleStreams() {
+  const all = ordered();
+  if (state.group === null) return all;
+  return all.filter((st) => sessionKey(st) === state.group);
+}
+
+function setConn(up) {
+  els.conn.textContent = up ? "live" : "reconnecting";
+  els.conn.className = "pill " + (up ? "up" : "down");
+}
+
+function upsert(stream) {
+  if (!stream || !stream.id) return;
+  const prev = state.streams.get(stream.id) || {};
+  state.streams.set(stream.id, { ...prev, ...stream });
+}
+
+function ordered() {
+  return [...state.streams.values()].sort(byCreated);
+}
+
+function renderRail() {
+  const groups = sessionGroups();
+  const showGroups = groups.length > 1 || (groups.length === 1 && groups[0].id);
+  els.sessionBar.classList.toggle("hidden", !showGroups);
+  els.sessionBar.replaceChildren();
+  if (showGroups) {
+    for (const g of groups) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "session-chip" + (state.group === g.id ? " active" : "") + (g.running ? " running" : "");
+      btn.title = g.id || "Ungrouped";
+      const label = document.createElement("span");
+      label.textContent = g.title;
+      const n = document.createElement("span");
+      n.className = "n";
+      n.textContent = String(g.count);
+      btn.append(label, n);
+      btn.addEventListener("click", () => selectGroup(g.id));
+      els.sessionBar.appendChild(btn);
+    }
+  }
+
+  const streams = visibleStreams();
+  const total = ordered().length;
+  els.count.textContent = total ? `${streams.length}/${total}` : "";
+  els.railEmpty.classList.toggle("hidden", streams.length > 0 || total === 0);
+  if (total > 0 && streams.length === 0) {
+    els.railEmpty.textContent = "No streams in this session.";
+    els.railEmpty.classList.remove("hidden");
+  } else {
+    els.railEmpty.textContent = "Waiting for an agent to push a log, preview, or file.";
+  }
+  els.list.replaceChildren();
+  for (const st of streams) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `stream ${st.status || ""}`;
+    if (st.id === state.selected) btn.classList.add("active");
+    btn.innerHTML = `<span class="dot"></span>
+      <span><div class="name"></div><div class="meta"></div></span>
+      <span class="kind"></span>`;
+    btn.querySelector(".name").textContent = st.title || st.id;
+    btn.querySelector(".meta").textContent = metaLine(st);
+    btn.querySelector(".kind").textContent = st.kind || "log";
+    btn.addEventListener("click", () => select(st.id));
+    els.list.appendChild(btn);
+  }
+}
+
+function selectGroup(id) {
+  state.group = id;
+  const streams = visibleStreams();
+  const keep = streams.find((st) => st.id === state.selected);
+  select(keep ? keep.id : streams[0]?.id || null);
+}
+
+function metaLine(st) {
+  const bits = [st.status || ""];
+  if (st.exit_code != null) bits.push(`exit ${st.exit_code}`);
+  if (st.bytes) bits.push(formatBytes(st.bytes));
+  return bits.filter(Boolean).join(" · ");
+}
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function select(id) {
+  if (!id || !state.streams.has(id)) {
+    state.selected = null;
+    setHash("");
+    els.empty.classList.remove("hidden");
+    els.pane.classList.add("hidden");
+    renderRail();
+    return;
+  }
+  state.selected = id;
+  const st = state.streams.get(id);
+  if (st && state.group === null) state.group = sessionKey(st);
+  setHash(id, state.group);
+  els.empty.classList.add("hidden");
+  els.pane.classList.remove("hidden");
+  renderRail();
+  await renderPane();
+}
+
+async function renderPane() {
+  const st = state.streams.get(state.selected);
+  if (!st) return;
+  els.title.textContent = st.title || st.id;
+  const sub = [];
+  if (st.meta?.cmd) sub.push(st.meta.cmd);
+  else if (st.meta?.url) sub.push(st.meta.url);
+  else if (st.meta?.file) sub.push(st.meta.file);
+  else sub.push(st.kind);
+  els.subtitle.textContent = sub.join(" · ");
+  els.raw.href = `/api/v1/streams/${st.id}/content`;
+  const isLog = st.kind === "log" || st.kind === "diff" || st.kind === "text";
+  els.follow.classList.toggle("hidden", !isLog);
+  els.searchWrap.classList.toggle("hidden", !isLog);
+  els.follow.classList.toggle("on", state.follow);
+  els.status.textContent = metaLine(st);
+
+  if (isLog) {
+    await loadLog(st.id);
+    return;
+  }
+  if (st.kind === "url") {
+    const url = st.meta?.url || (await (await fetch(`/api/v1/streams/${st.id}/content`)).text()).trim();
+    els.view.replaceChildren();
+    const iframe = document.createElement("iframe");
+    iframe.className = "frame";
+    iframe.src = url;
+    iframe.title = st.title;
+    els.view.appendChild(iframe);
+    return;
+  }
+  if (st.kind === "image") {
+    els.view.innerHTML = `<div class="image-wrap"><img alt="" src="/api/v1/streams/${st.id}/content?seq=${st.seq}"></div>`;
+    return;
+  }
+  if (st.kind === "html") {
+    const html = await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+    els.view.replaceChildren();
+    const iframe = document.createElement("iframe");
+    iframe.className = "frame";
+    iframe.sandbox = "allow-scripts allow-forms";
+    iframe.srcdoc = html;
+    iframe.title = st.title;
+    els.view.appendChild(iframe);
+    return;
+  }
+  const raw = await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+  if (st.kind === "markdown") {
+    const div = document.createElement("article");
+    div.className = "doc";
+    div.innerHTML = renderMarkdown(raw);
+    els.view.replaceChildren(div);
+    await paintMermaid(div);
+    return;
+  }
+  const pre = document.createElement("pre");
+  pre.className = "json";
+  if (st.kind === "json") {
+    try {
+      pre.textContent = JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      pre.textContent = raw;
+    }
+  } else {
+    pre.textContent = raw;
+  }
+  els.view.replaceChildren(pre);
+}
+
+async function loadLog(id) {
+  const res = await fetch(`/api/v1/streams/${id}/content`);
+  const text = await res.text();
+  const fetchedSeq = Number(res.headers.get("X-Seq") || 0);
+  const liveSeq = state.seq.get(id) || 0;
+  if (id !== state.selected) return;
+  if (liveSeq > fetchedSeq && state.logText.length >= text.length) {
+    paintLog();
+    return;
+  }
+  state.seq.set(id, Math.max(fetchedSeq, liveSeq));
+  state.logText = text;
+  paintLog();
+}
+
+function paintLog() {
+  const pre = document.createElement("pre");
+  pre.className = "log";
+  const filter = state.filter.trim().toLowerCase();
+  const lines = foldTerminal(state.logText);
+  const frag = document.createDocumentFragment();
+  let shown = 0;
+  const start = Math.max(0, lines.length - 20000);
+  for (let i = start; i < lines.length; i++) {
+    const raw = lines[i];
+    if (filter && !raw.toLowerCase().includes(filter)) continue;
+    const line = document.createElement("div");
+    line.className = "line";
+    line.innerHTML = ansiToHtml(raw);
+    frag.appendChild(line);
+    shown++;
+  }
+  pre.appendChild(frag);
+  els.view.replaceChildren(pre);
+  els.status.textContent = `${shown} lines` + (filter ? ` matching “${state.filter}”` : "");
+  if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+}
+
+function consumeEsc(s, i) {
+  if (s.charCodeAt(i) !== 0x1b) return { kind: "other", next: i + 1 };
+  const n = s[i + 1];
+  if (n === "[") {
+    let j = i + 2;
+    if (s[j] === "?") j++;
+    while (j < s.length) {
+      const c = s.charCodeAt(j);
+      if (c >= 0x40 && c <= 0x7e) {
+        const body = s.slice(i + 2, j);
+        const final = s[j];
+        const num = parseInt(body.replace("?", "").split(";")[0], 10);
+        const kind = final === "m" ? "sgr"
+          : final === "K" ? "el"
+          : final === "J" ? "ed"
+          : final === "G" ? "cha"
+          : final === "A" ? "cuu"
+          : "csi";
+        return { kind, final, body, n: Number.isFinite(num) ? num : 0, raw: s.slice(i, j + 1), next: j + 1 };
+      }
+      j++;
+      if (j - i > 96) break;
+    }
+    return { kind: "other", next: i + 2 };
+  }
+  if (n === "]") {
+    let j = i + 2;
+    while (j < s.length) {
+      if (s.charCodeAt(j) === 7) return { kind: "osc", next: j + 1 };
+      if (s[j] === "\x1b" && s[j + 1] === "\\") return { kind: "osc", next: j + 2 };
+      j++;
+    }
+    return { kind: "osc", next: s.length };
+  }
+  if (n === "(" || n === ")") return { kind: "other", next: Math.min(s.length, i + 3) };
+  return { kind: "other", next: Math.min(s.length, i + 2) };
+}
+
+function foldTerminal(text) {
+  const lines = [];
+  let cur = "";
+  let i = 0;
+  const pushLine = () => {
+    lines.push(cur);
+    cur = "";
+  };
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code === 10) {
+      pushLine();
+      i++;
+      continue;
+    }
+    if (code === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        pushLine();
+        i += 2;
+        continue;
+      }
+      pushLine();
+      i++;
+      continue;
+    }
+    if (code === 8 || code === 127) {
+      cur = cur.replace(/(?:\x1b\[[0-9;]*m)*.$/, "");
+      i++;
+      continue;
+    }
+    if (code === 0x1b) {
+      const seq = consumeEsc(text, i);
+      i = seq.next;
+      if (seq.kind === "sgr") cur += seq.raw;
+      else if (seq.kind === "el") cur = "";
+      else if (seq.kind === "ed") cur = "";
+      else if (seq.kind === "cuu") {
+        if (cur) cur = "";
+        else if (lines.length) lines.pop();
+      }
+      continue;
+    }
+    if (code < 32 && code !== 9) {
+      i++;
+      continue;
+    }
+    cur += text[i];
+    i++;
+  }
+  if (cur) lines.push(cur);
+  while (lines.length && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function ansiToHtml(input) {
+  const out = [];
+  let i = 0;
+  let style = defaultStyle();
+  const push = (text) => {
+    if (!text) return;
+    out.push(`<span class="${styleClass(style)}" style="${styleAttr(style)}">${escapeHtml(text)}</span>`);
+  };
+  while (i < input.length) {
+    if (input.charCodeAt(i) === 0x1b) {
+      const seq = consumeEsc(input, i);
+      if (seq.kind === "sgr") applySgr(style, seq.body);
+      i = seq.next;
+      continue;
+    }
+    let j = i + 1;
+    while (j < input.length && input.charCodeAt(j) !== 0x1b) j++;
+    push(input.slice(i, j));
+    i = j;
+  }
+  return out.join("") || "&nbsp;";
+}
+
+function defaultStyle() {
+  return { bold: false, dim: false, italic: false, underline: false, strike: false, inverse: false, fg: null, bg: null };
+}
+
+function applySgr(style, body) {
+  if (body === "") body = "0";
+  const parts = body.split(";").map((n) => Number(n));
+  for (let i = 0; i < parts.length; i++) {
+    const n = parts[i];
+    if (n === 0) Object.assign(style, defaultStyle());
+    else if (n === 1) style.bold = true;
+    else if (n === 2) style.dim = true;
+    else if (n === 3) style.italic = true;
+    else if (n === 4) style.underline = true;
+    else if (n === 7) style.inverse = true;
+    else if (n === 9) style.strike = true;
+    else if (n === 22) { style.bold = false; style.dim = false; }
+    else if (n === 23) style.italic = false;
+    else if (n === 24) style.underline = false;
+    else if (n === 27) style.inverse = false;
+    else if (n === 29) style.strike = false;
+    else if (n === 39) style.fg = null;
+    else if (n === 49) style.bg = null;
+    else if (n === 38 || n === 48) {
+      const isFg = n === 38;
+      const mode = parts[i + 1];
+      if (mode === 5) {
+        const color = xterm256(parts[i + 2]);
+        if (isFg) style.fg = color; else style.bg = color;
+        i += 2;
+      } else if (mode === 2) {
+        const color = `rgb(${parts[i + 2]||0},${parts[i + 3]||0},${parts[i + 4]||0})`;
+        if (isFg) style.fg = color; else style.bg = color;
+        i += 4;
+      }
+    } else if ((n >= 30 && n <= 37) || (n >= 90 && n <= 97)) style.fg = ansiColor(n);
+    else if ((n >= 40 && n <= 47) || (n >= 100 && n <= 107)) style.bg = ansiColor(n - 10);
+  }
+}
+
+const BASIC = {
+  30: "#4b5563", 31: "#f87171", 32: "#34d399", 33: "#fbbf24",
+  34: "#60a5fa", 35: "#c084fc", 36: "#22d3ee", 37: "#e5e7eb",
+  90: "#9ca3af", 91: "#fca5a5", 92: "#6ee7b7", 93: "#fde68a",
+  94: "#93c5fd", 95: "#d8b4fe", 96: "#67e8f9", 97: "#ffffff",
+};
+
+function ansiColor(n) {
+  return BASIC[n] || null;
+}
+
+function xterm256(n) {
+  if (n == null || Number.isNaN(n)) return null;
+  if (n < 16) {
+    const map = [30, 31, 32, 33, 34, 35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 97];
+    return BASIC[map[n]];
+  }
+  if (n >= 232) {
+    const v = 8 + (n - 232) * 10;
+    return `rgb(${v},${v},${v})`;
+  }
+  n -= 16;
+  const r = Math.floor(n / 36);
+  const g = Math.floor((n % 36) / 6);
+  const b = n % 6;
+  const c = (x) => (x === 0 ? 0 : 55 + x * 40);
+  return `rgb(${c(r)},${c(g)},${c(b)})`;
+}
+
+function styleClass(s) {
+  const cls = [];
+  if (s.bold) cls.push("ansi-bold");
+  if (s.dim) cls.push("ansi-dim");
+  if (s.italic) cls.push("ansi-italic");
+  if (s.underline) cls.push("ansi-underline");
+  if (s.strike) cls.push("ansi-strike");
+  return cls.join(" ");
+}
+
+function styleAttr(s) {
+  let fg = s.fg, bg = s.bg;
+  if (s.inverse) { const t = fg; fg = bg || "#e8edf4"; bg = t || "#11141a"; }
+  const bits = [];
+  if (fg) bits.push(`color:${fg}`);
+  if (bg) bits.push(`background:${bg}`);
+  return bits.join(";");
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
+}
+
+let mermaidLoader = null;
+
+function loadMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (mermaidLoader) return mermaidLoader;
+  mermaidLoader = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js";
+    s.onload = () => {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme: "dark",
+        securityLevel: "strict",
+        fontFamily: "ui-sans-serif, system-ui, sans-serif",
+        themeVariables: {
+          darkMode: true,
+          background: "#11141a",
+          primaryColor: "#134e4a",
+          primaryTextColor: "#e8edf4",
+          primaryBorderColor: "#5eead4",
+          lineColor: "#5eead4",
+          secondaryColor: "#171b23",
+          tertiaryColor: "#0b0d11",
+          noteBkgColor: "#171b23",
+          noteTextColor: "#e8edf4",
+        },
+      });
+      resolve(window.mermaid);
+    };
+    s.onerror = () => reject(new Error("failed to load mermaid"));
+    document.head.appendChild(s);
+  });
+  return mermaidLoader;
+}
+
+async function paintMermaid(root) {
+  const nodes = [...root.querySelectorAll(".mermaid")];
+  if (!nodes.length) return;
+  try {
+    const mermaid = await loadMermaid();
+    await mermaid.run({ nodes });
+  } catch (err) {
+    for (const n of nodes) {
+      if (n.getAttribute("data-processed")) continue;
+      const pre = document.createElement("pre");
+      pre.className = "mermaid-error";
+      pre.textContent = `mermaid failed: ${err.message || err}\n\n${n.textContent}`;
+      n.replaceWith(pre);
+    }
+  }
+}
+
+function renderMarkdown(src) {
+  const fences = [];
+  let text = escapeHtml(src).replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    if (lang.toLowerCase() === "mermaid") {
+      fences.push(`<div class="mermaid">${code}</div>`);
+    } else {
+      fences.push(`<pre><code class="lang-${lang}">${code}</code></pre>`);
+    }
+    return `\u0000F${fences.length - 1}\u0000`;
+  });
+  const lines = text.split("\n");
+  const out = [];
+  let list = null;
+  let listBuf = [];
+  const flushList = () => {
+    if (!list) return;
+    out.push(`<${list}>${listBuf.join("")}</${list}>`);
+    list = null;
+    listBuf = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (isTableRow(line)) {
+      const block = [line];
+      let j = i + 1;
+      while (j < lines.length && (isTableRow(lines[j]) || !lines[j].trim())) {
+        block.push(lines[j]);
+        j++;
+      }
+      const rows = block.filter((l) => l.trim());
+      if (rows.length >= 2 && isTableSep(rows[1])) {
+        flushList();
+        out.push(renderTable(rows));
+        i = j - 1;
+        continue;
+      }
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      flushList();
+      const n = heading[1].length;
+      out.push(`<h${n}>${inlineMd(heading[2])}</h${n}>`);
+      continue;
+    }
+    if (/^---+$/.test(line.trim())) { flushList(); out.push("<hr>"); continue; }
+    const ul = line.match(/^\s*[-*]\s+(.*)$/);
+    if (ul) {
+      if (list !== "ul") { flushList(); list = "ul"; }
+      listBuf.push(`<li>${inlineMd(ul[1])}</li>`);
+      continue;
+    }
+    const ol = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (ol) {
+      if (list !== "ol") { flushList(); list = "ol"; }
+      listBuf.push(`<li>${inlineMd(ol[1])}</li>`);
+      continue;
+    }
+    if (line.startsWith("&gt; ")) { flushList(); out.push(`<blockquote>${inlineMd(line.slice(5))}</blockquote>`); continue; }
+    if (!line.trim()) { flushList(); continue; }
+    flushList();
+    out.push(`<p>${inlineMd(line)}</p>`);
+  }
+  flushList();
+  return out.join("\n").replace(/\u0000F(\d+)\u0000/g, (_, i) => fences[Number(i)]);
+}
+
+function isTableRow(line) {
+  const t = line.trim();
+  return t.startsWith("|") && t.indexOf("|", 1) !== -1;
+}
+
+function isTableSep(line) {
+  return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line.trim());
+}
+
+function splitTableCells(line) {
+  let t = line.trim();
+  if (t.startsWith("|")) t = t.slice(1);
+  if (t.endsWith("|")) t = t.slice(0, -1);
+  return t.split("|").map((c) => c.trim());
+}
+
+function renderTable(rows) {
+  const aligns = splitTableCells(rows[1]).map((cell) => {
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return "left";
+  });
+  const cell = (tag, value, i) =>
+    `<${tag} style="text-align:${aligns[i] || "left"}">${inlineMd(value)}</${tag}>`;
+  const head = splitTableCells(rows[0]).map((c, i) => cell("th", c, i)).join("");
+  const body = rows.slice(2).map((row) => {
+    const tds = splitTableCells(row).map((c, i) => cell("td", c, i)).join("");
+    return `<tr>${tds}</tr>`;
+  }).join("");
+  return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function inlineMd(s) {
+  return s
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" rel="noreferrer" target="_blank">$1</a>');
+}
+
+function applyEvent(ev) {
+  if (ev.type === "snapshot" && Array.isArray(ev.streams)) {
+    state.streams = new Map(ev.streams.map((s) => [s.id, s]));
+    const h = parseHash();
+    if (h.g !== null) state.group = h.g;
+    renderRail();
+    const want = h.s || visibleStreams()[0]?.id || ev.streams.slice().sort(byCreated)[0]?.id;
+    if (want) {
+      const st = state.streams.get(want);
+      if (st && state.group === null) state.group = sessionKey(st);
+      select(want);
+    } else select(null);
+    return;
+  }
+  if (ev.stream) upsert(ev.stream);
+  if (ev.type === "deleted") {
+    const gone = ev.stream_id;
+    state.streams.delete(gone);
+    if (state.selected === gone) {
+      const next = visibleStreams()[0];
+      select(next ? next.id : null);
+      return;
+    }
+  }
+  if (ev.type === "append" && ev.stream_id === state.selected) {
+    const last = state.seq.get(ev.stream_id) || 0;
+    if (ev.seq && last && ev.seq > last + 1) {
+      loadLog(ev.stream_id);
+    } else if (!ev.seq || ev.seq > last) {
+      state.logText += ev.data || "";
+      if (ev.seq) state.seq.set(ev.stream_id, ev.seq);
+      paintLog();
+    }
+  }
+  if ((ev.type === "updated" || ev.type === "closed") && ev.stream_id === state.selected) {
+    const cur = state.streams.get(state.selected);
+    if (cur) els.status.textContent = metaLine(cur);
+    if (cur && (cur.kind === "log" || cur.kind === "diff" || cur.kind === "text")) {
+      loadLog(cur.id);
+    } else if (cur) {
+      renderPane();
+    }
+  }
+  renderRail();
+  if (ev.type === "created" && ev.stream) {
+    const g = sessionKey(ev.stream);
+    if (state.group === null || state.group === g) {
+      state.group = g;
+      if (!hashId() || sessionKey(state.streams.get(state.selected) || {}) === g) {
+        select(ev.stream.id);
+      }
+    }
+  }
+  if (ev.type === "focus") {
+    if (ev.session_id) state.group = ev.session_id;
+    if (ev.stream_id && state.streams.has(ev.stream_id)) select(ev.stream_id);
+    else if (ev.session_id) selectGroup(ev.session_id);
+    try { window.focus(); } catch { /* browsers often ignore this */ }
+  }
+}
+
+function connect() {
+  const es = new EventSource("/api/v1/events");
+  es.onopen = () => setConn(true);
+  es.onerror = () => {
+    setConn(false);
+    es.close();
+    setTimeout(connect, 1000);
+  };
+  es.onmessage = (msg) => {
+    try { applyEvent(JSON.parse(msg.data)); } catch { /* ignore malformed */ }
+  };
+}
+
+els.follow.addEventListener("click", () => {
+  state.follow = !state.follow;
+  els.follow.classList.toggle("on", state.follow);
+  if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+});
+els.search.addEventListener("input", () => {
+  state.filter = els.search.value;
+  paintLog();
+});
+els.copy.addEventListener("click", async () => {
+  const st = state.streams.get(state.selected);
+  if (!st) return;
+  const text = st.kind === "log" || st.kind === "diff" || st.kind === "text"
+    ? state.logText
+    : await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+  await navigator.clipboard.writeText(text);
+  els.copy.textContent = "copied";
+  setTimeout(() => { els.copy.textContent = "copy"; }, 800);
+});
+async function dismissSelected() {
+  const id = state.selected;
+  if (!id) return;
+  await fetch(`/api/v1/streams/${id}`, { method: "DELETE" });
+}
+els.dismiss.addEventListener("click", () => { dismissSelected(); });
+els.clearEnded.addEventListener("click", async () => {
+  for (const st of visibleStreams()) {
+    if (st.status === "running") continue;
+    await fetch(`/api/v1/streams/${st.id}`, { method: "DELETE" });
+  }
+});
+els.view.addEventListener("scroll", () => {
+  const nearBottom = els.view.scrollHeight - els.view.scrollTop - els.view.clientHeight < 40;
+  if (!nearBottom) state.follow = false;
+  els.follow.classList.toggle("on", state.follow);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "?" && !inField(e)) { e.preventDefault(); els.help.showModal(); }
+  if (e.key === "/" && !inField(e) && !els.searchWrap.classList.contains("hidden")) {
+    e.preventDefault();
+    els.search.focus();
+  }
+  if (e.key === "f" && !inField(e)) {
+    state.follow = !state.follow;
+    els.follow.classList.toggle("on", state.follow);
+    if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+  }
+  if (e.key === "x" && !inField(e)) {
+    e.preventDefault();
+    dismissSelected();
+  }
+  if ((e.key === "j" || e.key === "k") && !inField(e)) {
+    const ids = visibleStreams().map((s) => s.id);
+    const idx = ids.indexOf(state.selected);
+    const next = e.key === "j" ? idx + 1 : idx - 1;
+    if (ids[next]) select(ids[next]);
+  }
+});
+
+function inField(e) {
+  const t = e.target;
+  return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+}
+
+connect();

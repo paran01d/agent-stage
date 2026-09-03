@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agent-stage</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c0e12'/%3E%3Crect x='6' y='8' width='20' height='16' rx='3' fill='none' stroke='%235eead4' stroke-width='2'/%3E%3Cpath d='M10 20h12' stroke='%235eead4' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div id="app">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span class="word">stage</span>
+      </div>
+      <div class="top-meta">
+        <span id="conn" class="pill down">connecting</span>
+        <span id="count" class="quiet"></span>
+      </div>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-head">
+          <span>Streams</span>
+          <button id="clear-ended" class="ghost" type="button" title="Remove finished streams in this session">clean</button>
+        </div>
+        <div id="session-bar" class="session-bar hidden"></div>
+        <nav id="stream-list" class="stream-list"></nav>
+        <p id="rail-empty" class="empty-rail">Waiting for an agent to push a log, preview, or file.</p>
+      </aside>
+      <main class="stage">
+        <div id="empty" class="empty">
+          <h1>Nothing on stage yet.</h1>
+          <p>Point a coding agent at this window. Long commands and browser-shaped output land here instead of flooding the terminal.</p>
+          <pre>stage run --title "tests" -- go test ./...
+stage show --kind markdown --file notes.md
+stage show --kind url --url http://localhost:3000</pre>
+        </div>
+        <section id="pane" class="pane hidden">
+          <header class="pane-head">
+            <div class="pane-title">
+              <h2 id="title"></h2>
+              <p id="subtitle"></p>
+            </div>
+            <div class="pane-actions">
+              <label class="search wrap hidden" id="search-wrap">
+                <input id="search" type="search" placeholder="filter log" autocomplete="off">
+              </label>
+              <button id="follow" class="ghost hidden" type="button">follow</button>
+              <button id="copy" class="ghost" type="button">copy</button>
+              <a id="raw" class="ghost" href="#" target="_blank" rel="noreferrer">raw</a>
+              <button id="dismiss" class="ghost" type="button" title="Remove this stream">remove</button>
+            </div>
+          </header>
+          <div id="view" class="view"></div>
+          <footer class="pane-foot">
+            <span id="status-line"></span>
+            <span id="hint" class="quiet">j/k select · / filter · f follow · x remove · ? help</span>
+          </footer>
+        </section>
+      </main>
+    </div>
+  </div>
+  <dialog id="help">
+    <h3>Keys</h3>
+    <ul>
+      <li><kbd>j</kbd> / <kbd>k</kbd> next / previous stream</li>
+      <li><kbd>/</kbd> filter the open log</li>
+      <li><kbd>f</kbd> toggle follow</li>
+      <li><kbd>x</kbd> remove this stream</li>
+      <li><kbd>?</kbd> this help</li>
+    </ul>
+    <form method="dialog"><button class="ghost" value="ok">close</button></form>
+  </dialog>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

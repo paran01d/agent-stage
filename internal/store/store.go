@@ -1,0 +1,497 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Kind string
+
+const (
+	KindLog      Kind = "log"
+	KindMarkdown Kind = "markdown"
+	KindHTML     Kind = "html"
+	KindJSON     Kind = "json"
+	KindImage    Kind = "image"
+	KindURL      Kind = "url"
+	KindText     Kind = "text"
+	KindDiff     Kind = "diff"
+)
+
+func ParseKind(s string) (Kind, error) {
+	k := Kind(strings.ToLower(strings.TrimSpace(s)))
+	switch k {
+	case KindLog, KindMarkdown, KindHTML, KindJSON, KindImage, KindURL, KindText, KindDiff:
+		return k, nil
+	case "":
+		return KindLog, nil
+	default:
+		return "", fmt.Errorf("unknown kind %q", s)
+	}
+}
+
+type Status string
+
+const (
+	StatusRunning Status = "running"
+	StatusDone    Status = "done"
+	StatusError   Status = "error"
+)
+
+type Stream struct {
+	ID           string            `json:"id"`
+	Title        string            `json:"title"`
+	Kind         Kind              `json:"kind"`
+	Status       Status            `json:"status"`
+	CreatedAt    time.Time         `json:"created_at"`
+	UpdatedAt    time.Time         `json:"updated_at"`
+	ExitCode     *int              `json:"exit_code,omitempty"`
+	Seq          int64             `json:"seq"`
+	Bytes        int               `json:"bytes"`
+	Truncated    bool              `json:"truncated,omitempty"`
+	ContentType  string            `json:"content_type,omitempty"`
+	SessionID    string            `json:"session_id,omitempty"`
+	SessionTitle string            `json:"session_title,omitempty"`
+	Meta         map[string]string `json:"meta,omitempty"`
+}
+
+func (s Stream) Clone() Stream {
+	out := s
+	if s.ExitCode != nil {
+		v := *s.ExitCode
+		out.ExitCode = &v
+	}
+	if s.Meta != nil {
+		out.Meta = make(map[string]string, len(s.Meta))
+		for k, v := range s.Meta {
+			out.Meta[k] = v
+		}
+	}
+	return out
+}
+
+type EventType string
+
+const (
+	EventSnapshot EventType = "snapshot"
+	EventCreated  EventType = "created"
+	EventUpdated  EventType = "updated"
+	EventAppend   EventType = "append"
+	EventClosed   EventType = "closed"
+	EventDeleted  EventType = "deleted"
+	EventFocus    EventType = "focus"
+)
+
+type Event struct {
+	Type      EventType `json:"type"`
+	Seq       int64     `json:"seq,omitempty"`
+	StreamID  string    `json:"stream_id,omitempty"`
+	SessionID string    `json:"session_id,omitempty"`
+	Stream    *Stream   `json:"stream,omitempty"`
+	Data      string    `json:"data,omitempty"`
+	ExitCode  *int      `json:"exit_code,omitempty"`
+	Streams   []Stream  `json:"streams,omitempty"`
+	Viewers   int       `json:"viewers,omitempty"`
+}
+
+type CreateRequest struct {
+	ID           string            `json:"id,omitempty"`
+	Title        string            `json:"title"`
+	Kind         Kind              `json:"kind"`
+	Status       Status            `json:"status,omitempty"`
+	ContentType  string            `json:"content_type,omitempty"`
+	SessionID    string            `json:"session_id,omitempty"`
+	SessionTitle string            `json:"session_title,omitempty"`
+	Meta         map[string]string `json:"meta,omitempty"`
+}
+
+type PatchRequest struct {
+	Title    *string           `json:"title,omitempty"`
+	Status   *Status           `json:"status,omitempty"`
+	ExitCode *int              `json:"exit_code,omitempty"`
+	Meta     map[string]string `json:"meta,omitempty"`
+}
+
+type rec struct {
+	meta Stream
+	buf  []byte
+}
+
+type Store struct {
+	mu         sync.Mutex
+	streams    map[string]*rec
+	order      []string
+	subs       map[int]chan Event
+	nextSub    int
+	maxBytes   int
+	maxStreams int
+	dir        string
+}
+
+const (
+	DefaultMaxBytes   = 8 << 20
+	DefaultMaxStreams = 100
+)
+
+func New() *Store {
+	return &Store{
+		streams:    make(map[string]*rec),
+		subs:       make(map[int]chan Event),
+		maxBytes:   DefaultMaxBytes,
+		maxStreams: DefaultMaxStreams,
+	}
+}
+
+func (s *Store) Create(req CreateRequest) (Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = newID()
+	}
+	if _, exists := s.streams[id]; exists {
+		return Stream{}, fmt.Errorf("stream %s already exists", id)
+	}
+	kind := req.Kind
+	if kind == "" {
+		kind = KindLog
+	}
+	status := req.Status
+	if status == "" {
+		if kind == KindLog {
+			status = StatusRunning
+		} else {
+			status = StatusDone
+		}
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = string(kind)
+	}
+	now := time.Now().UTC()
+	st := Stream{
+		ID:           id,
+		Title:        title,
+		Kind:         kind,
+		Status:       status,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		ContentType:  req.ContentType,
+		SessionID:    strings.TrimSpace(req.SessionID),
+		SessionTitle: strings.TrimSpace(req.SessionTitle),
+		Meta:         cloneMeta(req.Meta),
+	}
+	s.evictLocked()
+	s.streams[id] = &rec{meta: st}
+	s.order = append(s.order, id)
+	s.persistMetaLocked(st)
+	s.persistIndexLocked()
+	out := st.Clone()
+	s.broadcastLocked(Event{Type: EventCreated, StreamID: id, Stream: &out})
+	return out, nil
+}
+
+func (s *Store) Get(id string) (Stream, []byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, nil, false
+	}
+	buf := make([]byte, len(r.buf))
+	copy(buf, r.buf)
+	return r.meta.Clone(), buf, true
+}
+
+func (s *Store) List() []Stream {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Stream, 0, len(s.order))
+	for _, id := range s.order {
+		if r, ok := s.streams[id]; ok {
+			out = append(out, r.meta.Clone())
+		}
+	}
+	return out
+}
+
+func (s *Store) Append(id string, data []byte) (Stream, error) {
+	if len(data) == 0 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		r, ok := s.streams[id]
+		if !ok {
+			return Stream{}, fmt.Errorf("stream %s not found", id)
+		}
+		return r.meta.Clone(), nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, fmt.Errorf("stream %s not found", id)
+	}
+	r.buf = append(r.buf, data...)
+	rewrote := false
+	if len(r.buf) > s.maxBytes {
+		drop := len(r.buf) - s.maxBytes
+		if i := indexByteFrom(r.buf, '\n', drop); i >= 0 && i < len(r.buf)-1 {
+			drop = i + 1
+		}
+		r.buf = r.buf[drop:]
+		r.meta.Truncated = true
+		rewrote = true
+	}
+	r.meta.Seq++
+	r.meta.Bytes = len(r.buf)
+	r.meta.UpdatedAt = time.Now().UTC()
+	if rewrote {
+		s.persistBodyLocked(id, r.buf)
+	} else {
+		s.persistAppendLocked(id, data)
+	}
+	s.persistMetaLocked(r.meta)
+	out := r.meta.Clone()
+	s.broadcastLocked(Event{
+		Type:     EventAppend,
+		Seq:      out.Seq,
+		StreamID: id,
+		Stream:   &out,
+		Data:     string(data),
+	})
+	return out, nil
+}
+
+func (s *Store) SetContent(id string, data []byte, contentType string) (Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, fmt.Errorf("stream %s not found", id)
+	}
+	if len(data) > s.maxBytes {
+		return Stream{}, fmt.Errorf("content exceeds %d byte limit", s.maxBytes)
+	}
+	r.buf = append(r.buf[:0], data...)
+	r.meta.Seq++
+	r.meta.Bytes = len(r.buf)
+	r.meta.UpdatedAt = time.Now().UTC()
+	if contentType != "" {
+		r.meta.ContentType = contentType
+	}
+	s.persistBodyLocked(id, r.buf)
+	s.persistMetaLocked(r.meta)
+	out := r.meta.Clone()
+	s.broadcastLocked(Event{
+		Type:     EventUpdated,
+		Seq:      out.Seq,
+		StreamID: id,
+		Stream:   &out,
+	})
+	return out, nil
+}
+
+func (s *Store) Patch(id string, req PatchRequest) (Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, fmt.Errorf("stream %s not found", id)
+	}
+	if req.Title != nil {
+		title := strings.TrimSpace(*req.Title)
+		if title != "" {
+			r.meta.Title = title
+		}
+	}
+	if req.Status != nil {
+		r.meta.Status = *req.Status
+	}
+	if req.ExitCode != nil {
+		v := *req.ExitCode
+		r.meta.ExitCode = &v
+		if r.meta.Status == StatusRunning {
+			if v == 0 {
+				r.meta.Status = StatusDone
+			} else {
+				r.meta.Status = StatusError
+			}
+		}
+	}
+	if req.Meta != nil {
+		if r.meta.Meta == nil {
+			r.meta.Meta = map[string]string{}
+		}
+		for k, v := range req.Meta {
+			r.meta.Meta[k] = v
+		}
+	}
+	r.meta.UpdatedAt = time.Now().UTC()
+	s.persistMetaLocked(r.meta)
+	out := r.meta.Clone()
+	s.broadcastLocked(Event{Type: EventUpdated, StreamID: id, Stream: &out})
+	return out, nil
+}
+
+func (s *Store) Close(id string, exitCode int) (Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, fmt.Errorf("stream %s not found", id)
+	}
+	code := exitCode
+	r.meta.ExitCode = &code
+	if exitCode == 0 {
+		r.meta.Status = StatusDone
+	} else {
+		r.meta.Status = StatusError
+	}
+	r.meta.UpdatedAt = time.Now().UTC()
+	s.persistMetaLocked(r.meta)
+	out := r.meta.Clone()
+	s.broadcastLocked(Event{
+		Type:     EventClosed,
+		StreamID: id,
+		Stream:   &out,
+		ExitCode: &code,
+	})
+	return out, nil
+}
+
+func (s *Store) Delete(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.streams[id]; !ok {
+		return false
+	}
+	delete(s.streams, id)
+	filtered := s.order[:0]
+	for _, existing := range s.order {
+		if existing != id {
+			filtered = append(filtered, existing)
+		}
+	}
+	s.order = filtered
+	s.persistRemoveLocked(id)
+	s.persistIndexLocked()
+	s.broadcastLocked(Event{Type: EventDeleted, StreamID: id})
+	return true
+}
+
+func (s *Store) Subscribe(buf int) (int, <-chan Event) {
+	if buf < 256 {
+		buf = 256
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextSub++
+	id := s.nextSub
+	ch := make(chan Event, buf)
+	s.subs[id] = ch
+	streams := make([]Stream, 0, len(s.order))
+	for _, sid := range s.order {
+		if r, ok := s.streams[sid]; ok {
+			streams = append(streams, r.meta.Clone())
+		}
+	}
+	ch <- Event{Type: EventSnapshot, Streams: streams}
+	return id, ch
+}
+
+func (s *Store) Unsubscribe(id int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ch, ok := s.subs[id]; ok {
+		delete(s.subs, id)
+		close(ch)
+	}
+}
+
+func (s *Store) Focus(streamID, sessionID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.subs)
+	s.broadcastLocked(Event{
+		Type:      EventFocus,
+		StreamID:  streamID,
+		SessionID: sessionID,
+		Viewers:   n,
+	})
+	return n
+}
+
+func (s *Store) broadcastLocked(ev Event) {
+	for _, ch := range s.subs {
+		select {
+		case ch <- ev:
+		default:
+			// Slow subscribers skip this event; the UI resyncs on seq gaps.
+		}
+	}
+}
+
+func (s *Store) evictLocked() {
+	for len(s.streams) >= s.maxStreams {
+		var victim string
+		for _, id := range s.order {
+			if r, ok := s.streams[id]; ok && r.meta.Status != StatusRunning {
+				victim = id
+				break
+			}
+		}
+		if victim == "" {
+			victim = s.order[0]
+		}
+		delete(s.streams, victim)
+		filtered := s.order[:0]
+		for _, id := range s.order {
+			if id != victim {
+				filtered = append(filtered, id)
+			}
+		}
+		s.order = filtered
+		s.persistRemoveLocked(victim)
+		s.persistIndexLocked()
+		s.broadcastLocked(Event{Type: EventDeleted, StreamID: victim})
+	}
+}
+
+func newID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("s_%d", time.Now().UnixNano())
+	}
+	return "s_" + hex.EncodeToString(b[:])
+}
+
+func cloneMeta(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func indexByteFrom(b []byte, c byte, start int) int {
+	if start < 0 {
+		start = 0
+	}
+	if start >= len(b) {
+		return -1
+	}
+	for i := start; i < len(b); i++ {
+		if b[i] == c {
+			return i
+		}
+	}
+	return -1
+}
