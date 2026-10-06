@@ -48,15 +48,21 @@ stage show --kind url --url http://localhost:3000</pre>
                 <input id="search" type="search" placeholder="filter log" autocomplete="off">
               </label>
               <button id="follow" class="ghost hidden" type="button">follow</button>
+              <button id="share" class="ghost" type="button">share</button>
               <button id="copy" class="ghost" type="button">copy</button>
               <a id="raw" class="ghost" href="#" target="_blank" rel="noreferrer">raw</a>
               <button id="dismiss" class="ghost" type="button" title="Remove this stream">remove</button>
             </div>
           </header>
+          <div id="share-bar" class="share-bar hidden">
+            <span class="quiet">shared</span>
+            <input id="share-url" type="text" readonly spellcheck="false" aria-label="Share link">
+            <button id="share-copy" class="ghost" type="button">copy link</button>
+          </div>
           <div id="view" class="view"></div>
           <footer class="pane-foot">
             <span id="status-line"></span>
-            <span id="hint" class="quiet">j/k select · / filter · f follow · x remove · ? help</span>
+            <span id="hint" class="quiet">j/k select · / filter · f follow · s share · x remove · ? help</span>
           </footer>
         </section>
       </main>
@@ -68,6 +74,7 @@ stage show --kind url --url http://localhost:3000</pre>
       <li><kbd>j</kbd> / <kbd>k</kbd> next / previous stream</li>
       <li><kbd>/</kbd> filter the open log</li>
       <li><kbd>f</kbd> toggle follow</li>
+      <li><kbd>s</kbd> share this stream</li>
       <li><kbd>x</kbd> remove this stream</li>
       <li><kbd>?</kbd> this help</li>
     </ul>

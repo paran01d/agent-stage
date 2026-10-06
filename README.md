@@ -1,5 +1,7 @@
 # agent-stage
 
+**This is an AI-generated project.** The code, user interface, documentation, and design in this repository were produced by coding agents. They were not written by hand.
+
 A small local companion for CLI coding agents (Grok Build, Claude Code, Cursor, and anything else that can run a shell).
 
 When an agent starts a long background command — `okteto up`, a test suite, `npm run dev` — it wraps the command with `stage run`. Output still goes to the terminal (so the agent can read it) and **also** streams into a browser window. The same app can show markdown, HTML, JSON, images, diffs, and an embedded preview URL, which are all a poor fit for a chat transcript.
@@ -67,15 +69,26 @@ The UI is `http://127.0.0.1:9847`. Each stream has a deep link, `http://127.0.0.
 | `stage show --kind K --file P` | Push a document/image/url into the UI |
 | `stage status` / `stage stop` / `stage url` | Daemon control |
 | `stage list` / `stage close <id>` | Stream control |
+| `stage share <id>` | Publish one stream to [ntfy.sh](https://ntfy.sh) |
 | `stage demo` | Push a sample log, markdown page, and HTML card |
 
 Kinds: `log`, `markdown` (including ` ```mermaid ` fences), `html`, `json`, `image`, `url`, `text`, `diff`.
 
-Streams are grouped by agent session (`GROK_SESSION_ID` / `CLAUDE_SESSION_ID`, or `--session`). The UI shows one chip per session and only that session's panes.
+Streams are grouped by agent session (`GROK_SESSION_ID` / `CLAUDE_SESSION_ID`, or `--session`). The UI shows one chip per session and only that session's panes. Grok `/rename` (and auto-generated titles) update the chip while the daemon is running.
 
 `--kind` is optional for `show` when `--file` has a known extension.
 
 `--open` only launches a browser if no stage tab is connected. Otherwise the existing tab is reused and switched to the new stream.
+
+## Share one stream
+
+`stage share <id>` publishes that stream to the public ntfy.sh server and prints a link. The same action is the **share** button on the open pane (`s`). Sharing a stream that is already shared returns the same link. The daemon keeps following a live stream after the command returns. Nothing else is sent unless you share.
+
+Each message is sealed with AES-GCM before it is published. The key is only in the link fragment (`#k=…`), which is not sent to ntfy or to the page host. Anyone with the full link can read the stream. ntfy.sh stores ciphertext and can see the topic name.
+
+The link opens a small decrypting page. That page is a static file (uploaded to litterbox.catbox.moe, kept about 60 hours and reused). If that upload fails, the link is the same page on this machine at `/share`, which only works here. Opening the bare ntfy topic shows ciphertext.
+
+A finished stream is one message. A stream that is still running is followed until it exits (or you interrupt `stage share`). Live output is held on the machine and published as a single message every 30 seconds (`--every`). ntfy.sh only accepts about 4KB inline, so a window bigger than that keeps the newest bytes and prefixes how much was left out. One publish per window stays inside the public server's per-IP rate limit.
 
 ## How agents should use it
 
@@ -97,9 +110,10 @@ The daemon listens on `127.0.0.1:9847` (override with `AGENT_STAGE_PORT` / `AGEN
 - `GET|PATCH|DELETE /api/v1/streams/{id}`
 - `POST /api/v1/streams/{id}/append`
 - `GET|PUT /api/v1/streams/{id}/content`
-- `GET /api/v1/events` — SSE (`snapshot`, `created`, `append`, `updated`, `closed`, `deleted`)
+- `POST /api/v1/session` — set a session group's title (`session_id`, `title`)
+- `GET /api/v1/events` — SSE (`snapshot`, `created`, `append`, `updated`, `closed`, `deleted`, `session`, `focus`)
 
-Localhost only. Nothing is sent off-machine. Stream metadata and bodies are stored under `~/.agent-stage/streams/` so a browser refresh or daemon restart keeps the panes.
+The daemon binds to localhost. Stream metadata and bodies are stored under `~/.agent-stage/streams/` so a browser refresh or daemon restart keeps the panes. `stage share` is the only command that sends a stream off the machine.
 
 ## Layout
 

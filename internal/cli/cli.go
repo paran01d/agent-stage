@@ -24,6 +24,7 @@ Usage:
   stage show  [--title NAME] [--kind KIND] [--file PATH] [--url URL] [--open]
   stage list
   stage close <id>
+  stage share [--every 30s] [--topic NAME] [--server URL] [--open] <id>
   stage demo  [--open]
 
 Kinds: log, markdown, html, json, image, url, text, diff
@@ -37,6 +38,9 @@ Pipe a log:
 Show something better in a browser:
   stage show --title "Plan" --kind markdown --file plan.md
   stage show --title "App" --kind url --url http://localhost:3000
+
+Share one stream. The link fragment is the key; ntfy.sh only stores ciphertext:
+  stage share s_abc123
 
 Environment:
   AGENT_STAGE_PORT   default 9847
@@ -73,6 +77,8 @@ func Main() int {
 		return cmdList(ctx)
 	case "close":
 		return cmdClose(ctx, args)
+	case "share":
+		return cmdShare(ctx, args)
 	case "demo":
 		return cmdDemo(ctx, args)
 	case "help", "-h", "--help":

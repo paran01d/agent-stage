@@ -84,18 +84,20 @@ const (
 	EventClosed   EventType = "closed"
 	EventDeleted  EventType = "deleted"
 	EventFocus    EventType = "focus"
+	EventSession  EventType = "session"
 )
 
 type Event struct {
-	Type      EventType `json:"type"`
-	Seq       int64     `json:"seq,omitempty"`
-	StreamID  string    `json:"stream_id,omitempty"`
-	SessionID string    `json:"session_id,omitempty"`
-	Stream    *Stream   `json:"stream,omitempty"`
-	Data      string    `json:"data,omitempty"`
-	ExitCode  *int      `json:"exit_code,omitempty"`
-	Streams   []Stream  `json:"streams,omitempty"`
-	Viewers   int       `json:"viewers,omitempty"`
+	Type         EventType `json:"type"`
+	Seq          int64     `json:"seq,omitempty"`
+	StreamID     string    `json:"stream_id,omitempty"`
+	SessionID    string    `json:"session_id,omitempty"`
+	SessionTitle string    `json:"session_title,omitempty"`
+	Stream       *Stream   `json:"stream,omitempty"`
+	Data         string    `json:"data,omitempty"`
+	ExitCode     *int      `json:"exit_code,omitempty"`
+	Streams      []Stream  `json:"streams,omitempty"`
+	Viewers      int       `json:"viewers,omitempty"`
 }
 
 type CreateRequest struct {
@@ -193,6 +195,9 @@ func (s *Store) Create(req CreateRequest) (Stream, error) {
 	s.persistIndexLocked()
 	out := st.Clone()
 	s.broadcastLocked(Event{Type: EventCreated, StreamID: id, Stream: &out})
+	if st.SessionID != "" && st.SessionTitle != "" {
+		s.setSessionTitleLocked(st.SessionID, st.SessionTitle)
+	}
 	return out, nil
 }
 
@@ -411,6 +416,67 @@ func (s *Store) Unsubscribe(id int) {
 		delete(s.subs, id)
 		close(ch)
 	}
+}
+
+func streamSessionID(st Stream) string {
+	if st.SessionID != "" {
+		return st.SessionID
+	}
+	if st.Meta != nil {
+		return st.Meta["session_id"]
+	}
+	return ""
+}
+
+func (s *Store) SetSessionTitle(sessionID, title string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.setSessionTitleLocked(sessionID, title)
+}
+
+func (s *Store) setSessionTitleLocked(sessionID, title string) int {
+	sessionID = strings.TrimSpace(sessionID)
+	title = strings.TrimSpace(title)
+	if sessionID == "" || title == "" {
+		return 0
+	}
+	n := 0
+	var sample *Stream
+	for _, id := range s.order {
+		r, ok := s.streams[id]
+		if !ok || streamSessionID(r.meta) != sessionID {
+			continue
+		}
+		metaTitle := ""
+		if r.meta.Meta != nil {
+			metaTitle = r.meta.Meta["session_title"]
+		}
+		if r.meta.SessionTitle == title && metaTitle == title && r.meta.SessionID == sessionID {
+			continue
+		}
+		r.meta.SessionID = sessionID
+		r.meta.SessionTitle = title
+		if r.meta.Meta == nil {
+			r.meta.Meta = map[string]string{}
+		}
+		r.meta.Meta["session_id"] = sessionID
+		r.meta.Meta["session_title"] = title
+		s.persistMetaLocked(r.meta)
+		n++
+		if sample == nil {
+			out := r.meta.Clone()
+			sample = &out
+		}
+	}
+	if n > 0 {
+		s.broadcastLocked(Event{
+			Type:         EventSession,
+			SessionID:    sessionID,
+			SessionTitle: title,
+			Stream:       sample,
+		})
+	}
+	return n
 }
 
 func (s *Store) Focus(streamID, sessionID string) int {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/paran01d/agent-stage/internal/store"
+	"github.com/paran01d/agent-stage/web"
 )
 
 func TestHealthAndStreamLifecycle(t *testing.T) {
@@ -59,6 +60,63 @@ func TestHealthAndStreamLifecycle(t *testing.T) {
 	cres.Body.Close()
 	if string(raw) != "hello\n" {
 		t.Fatalf("content %q", raw)
+	}
+}
+
+func TestSessionTitle(t *testing.T) {
+	st := store.New()
+	created, err := st.Create(store.CreateRequest{
+		Title:        "log",
+		Kind:         store.KindLog,
+		SessionID:    "sess-1",
+		SessionTitle: "Old",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, nil)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	body := `{"session_id":"sess-1","title":"Renamed"}`
+	res, err := http.Post(ts.URL+"/api/v1/session", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	got, _, ok := st.Get(created.ID)
+	if !ok || got.SessionTitle != "Renamed" {
+		t.Fatalf("got %+v ok=%v", got, ok)
+	}
+
+	bad, err := http.Post(ts.URL+"/api/v1/session", "application/json", strings.NewReader(`{"session_id":"sess-1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Body.Close()
+	if bad.StatusCode != 400 {
+		t.Fatalf("expected 400, got %d", bad.StatusCode)
+	}
+}
+
+func TestSharePage(t *testing.T) {
+	srv := New(store.New(), web.FS)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	res, err := http.Get(ts.URL + "/share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if !strings.Contains(string(body), "AES-GCM") || !strings.Contains(string(body), "stg1.") {
+		t.Fatalf("share page missing decryptor")
 	}
 }
 

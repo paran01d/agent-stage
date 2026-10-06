@@ -22,6 +22,10 @@ const els = {
   follow: document.getElementById("follow"),
   search: document.getElementById("search"),
   searchWrap: document.getElementById("search-wrap"),
+  share: document.getElementById("share"),
+  shareBar: document.getElementById("share-bar"),
+  shareURL: document.getElementById("share-url"),
+  shareCopy: document.getElementById("share-copy"),
   copy: document.getElementById("copy"),
   raw: document.getElementById("raw"),
   dismiss: document.getElementById("dismiss"),
@@ -206,6 +210,8 @@ async function renderPane() {
   els.searchWrap.classList.toggle("hidden", !isLog);
   els.follow.classList.toggle("on", state.follow);
   els.status.textContent = metaLine(st);
+  hideShare();
+  loadShare(st.id);
 
   if (isLog) {
     await loadLog(st.id);
@@ -666,7 +672,22 @@ function inlineMd(s) {
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" rel="noreferrer" target="_blank">$1</a>');
 }
 
+function applySessionTitle(sessionID, title) {
+  if (!sessionID || !title) return;
+  for (const [id, st] of state.streams) {
+    if (sessionKey(st) !== sessionID) continue;
+    const meta = { ...(st.meta || {}), session_title: title };
+    state.streams.set(id, { ...st, session_id: sessionID, session_title: title, meta });
+  }
+}
+
 function applyEvent(ev) {
+  if (ev.type === "session") {
+    applySessionTitle(ev.session_id, ev.session_title);
+    if (ev.stream) upsert(ev.stream);
+    renderRail();
+    return;
+  }
   if (ev.type === "snapshot" && Array.isArray(ev.streams)) {
     state.streams = new Map(ev.streams.map((s) => [s.id, s]));
     const h = parseHash();
@@ -749,6 +770,57 @@ els.search.addEventListener("input", () => {
   state.filter = els.search.value;
   paintLog();
 });
+function hideShare() {
+  els.shareBar.classList.add("hidden");
+  els.shareURL.value = "";
+  els.share.classList.remove("on");
+  els.share.disabled = false;
+  els.share.textContent = "share";
+}
+
+function showShare(url) {
+  els.shareBar.classList.remove("hidden");
+  els.shareURL.value = url;
+  els.share.classList.add("on");
+  els.share.disabled = false;
+  els.share.textContent = "shared";
+}
+
+async function loadShare(id) {
+  const res = await fetch(`/api/v1/streams/${id}/share`);
+  if (state.selected !== id) return;
+  if (!res.ok) return;
+  const data = await res.json();
+  if (data.url) showShare(data.url);
+}
+
+async function shareSelected() {
+  const id = state.selected;
+  if (!id || els.share.disabled) return;
+  els.share.disabled = true;
+  els.share.textContent = "sharing…";
+  const res = await fetch(`/api/v1/streams/${id}/share`, { method: "POST" });
+  if (state.selected !== id) return;
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    els.status.textContent = data.error || "share failed";
+    els.share.disabled = false;
+    els.share.textContent = "share";
+    return;
+  }
+  const data = await res.json();
+  showShare(data.url);
+  els.shareURL.focus();
+  els.shareURL.select();
+}
+
+els.share.addEventListener("click", () => { shareSelected(); });
+els.shareCopy.addEventListener("click", async () => {
+  if (!els.shareURL.value) return;
+  await navigator.clipboard.writeText(els.shareURL.value);
+  els.shareCopy.textContent = "copied";
+  setTimeout(() => { els.shareCopy.textContent = "copy link"; }, 800);
+});
 els.copy.addEventListener("click", async () => {
   const st = state.streams.get(state.selected);
   if (!st) return;
@@ -782,6 +854,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !inField(e) && !els.searchWrap.classList.contains("hidden")) {
     e.preventDefault();
     els.search.focus();
+  }
+  if (e.key === "s" && !inField(e)) {
+    e.preventDefault();
+    shareSelected();
   }
   if (e.key === "f" && !inField(e)) {
     state.follow = !state.follow;

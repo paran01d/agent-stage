@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,16 @@ type Server struct {
 	Store  *store.Store
 	Web    fs.FS
 	Logger *log.Logger
+	Shares Sharer
 	http   *http.Server
+}
+
+// Sharer publishes one stream and returns the link a person opens.
+// A second call for the same id returns the link already handed out.
+type Sharer interface {
+	Share(ctx context.Context, id, every, topic, ntfyServer, viewer string) (url string, live bool, err error)
+	Current(id string) (url string, live bool, ok bool)
+	Stop(id string)
 }
 
 func New(st *store.Store, web fs.FS) *Server {
@@ -53,13 +63,17 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/streams/{id}/append", s.handleAppend)
 	mux.HandleFunc("PUT /api/v1/streams/{id}/content", s.handlePutContent)
 	mux.HandleFunc("GET /api/v1/streams/{id}/content", s.handleGetContent)
+	mux.HandleFunc("GET /api/v1/streams/{id}/share", s.handleShareGet)
+	mux.HandleFunc("POST /api/v1/streams/{id}/share", s.handleShareStart)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("POST /api/v1/focus", s.handleFocus)
+	mux.HandleFunc("POST /api/v1/session", s.handleSession)
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))
 		mux.Handle("GET /assets/", noStore(fileServer))
 		mux.HandleFunc("GET /{$}", s.handleIndex)
 		mux.HandleFunc("GET /index.html", s.handleIndex)
+		mux.HandleFunc("GET /share", s.handleShare)
 	}
 	return withAccess(mux)
 }
@@ -78,7 +92,15 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	b, err := fs.ReadFile(s.Web, "index.html")
+	s.serveHTML(w, r, "index.html")
+}
+
+func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
+	s.serveHTML(w, r, "share.html")
+}
+
+func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, name string) {
+	b, err := fs.ReadFile(s.Web, name)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -107,6 +129,23 @@ func (s *Server) handleFocus(w http.ResponseWriter, r *http.Request) {
 	}
 	n := s.Store.Focus(req.StreamID, req.SessionID)
 	writeJSON(w, http.StatusOK, map[string]any{"viewers": n})
+}
+
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"session_id"`
+		Title     string `json:"title"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, errors.New("session_id and title are required"))
+		return
+	}
+	n := s.Store.SetSessionTitle(req.SessionID, req.Title)
+	writeJSON(w, http.StatusOK, map[string]any{"updated": n})
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -151,11 +190,59 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
-	if !s.Store.Delete(r.PathValue("id")) {
+	id := r.PathValue("id")
+	if !s.Store.Delete(id) {
 		writeError(w, http.StatusNotFound, errors.New("stream not found"))
 		return
 	}
+	if s.Shares != nil {
+		s.Shares.Stop(id)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
+	if s.Shares == nil {
+		writeError(w, http.StatusNotFound, errors.New("not shared"))
+		return
+	}
+	url, live, ok := s.Shares.Current(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("not shared"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": url, "live": live})
+}
+
+func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
+	if s.Shares == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("sharing is not available"))
+		return
+	}
+	var req struct {
+		Every  string `json:"every"`
+		Topic  string `json:"topic"`
+		Server string `json:"server"`
+		Viewer string `json:"viewer"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	url, live, err := s.Shares.Share(r.Context(), r.PathValue("id"), req.Every, req.Topic, req.Server, req.Viewer)
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "every") || strings.Contains(err.Error(), "topic") {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"url": url, "live": live})
 }
 
 func (s *Server) handleAppend(w http.ResponseWriter, r *http.Request) {

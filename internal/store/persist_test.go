@@ -45,6 +45,29 @@ func TestPersistRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPersistSessionTitle(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Create(CreateRequest{Title: "log", Kind: KindLog, SessionID: "sess-1", SessionTitle: "Old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := s.SetSessionTitle("sess-1", "Renamed"); n != 1 {
+		t.Fatalf("updated %d", n)
+	}
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, ok := s2.Get(st.ID)
+	if !ok || got.SessionTitle != "Renamed" {
+		t.Fatalf("got %+v ok=%v", got, ok)
+	}
+}
+
 func TestPersistDeleteRemovesFiles(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Open(dir)

@@ -64,6 +64,23 @@ func (c *Client) Get(ctx context.Context, id string) (*store.Stream, error) {
 	return &st, nil
 }
 
+func (c *Client) Content(ctx context.Context, id string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/streams/"+id+"/content", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return nil, fmt.Errorf("GET /api/v1/streams/%s/content: %s", id, formatErr(res.StatusCode, raw))
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 16<<20))
+}
+
 func (c *Client) Append(ctx context.Context, id string, data []byte) (*store.Stream, error) {
 	var st store.Stream
 	if err := c.doRaw(ctx, http.MethodPost, "/api/v1/streams/"+id+"/append", data, "text/plain; charset=utf-8", &st); err != nil {
@@ -93,6 +110,19 @@ func (c *Client) CloseStream(ctx context.Context, id string, exitCode int) (*sto
 	return &st, nil
 }
 
+func (c *Client) SetSessionTitle(ctx context.Context, sessionID, title string) (int, error) {
+	var wrap struct {
+		Updated int `json:"updated"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/v1/session", map[string]string{
+		"session_id": sessionID,
+		"title":      title,
+	}, "application/json", &wrap); err != nil {
+		return 0, err
+	}
+	return wrap.Updated, nil
+}
+
 func (c *Client) Focus(ctx context.Context, streamID, sessionID string) (int, error) {
 	var wrap struct {
 		Viewers int `json:"viewers"`
@@ -104,6 +134,19 @@ func (c *Client) Focus(ctx context.Context, streamID, sessionID string) (int, er
 		return 0, err
 	}
 	return wrap.Viewers, nil
+}
+
+type ShareInfo struct {
+	URL  string `json:"url"`
+	Live bool   `json:"live"`
+}
+
+func (c *Client) Share(ctx context.Context, id string, body any) (*ShareInfo, error) {
+	var info ShareInfo
+	if err := c.do(ctx, http.MethodPost, "/api/v1/streams/"+id+"/share", body, "application/json", &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
 }
 
 func (c *Client) Delete(ctx context.Context, id string) error {

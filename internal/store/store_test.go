@@ -127,6 +127,64 @@ func TestCreateKeepsSession(t *testing.T) {
 	}
 }
 
+func TestSetSessionTitleUpdatesGroup(t *testing.T) {
+	s := New()
+	a, err := s.Create(CreateRequest{Title: "one", Kind: KindLog, SessionID: "sess-1", SessionTitle: "Old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Create(CreateRequest{Title: "two", Kind: KindLog, SessionID: "sess-1", SessionTitle: "Old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Create(CreateRequest{Title: "other", Kind: KindLog, SessionID: "sess-2", SessionTitle: "Keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ch := s.Subscribe(8)
+	defer s.Unsubscribe(id)
+	if ev := <-ch; ev.Type != EventSnapshot {
+		t.Fatalf("snapshot=%+v", ev)
+	}
+	if n := s.SetSessionTitle("sess-1", "Renamed in Grok"); n != 2 {
+		t.Fatalf("updated %d", n)
+	}
+	ev := <-ch
+	if ev.Type != EventSession || ev.SessionID != "sess-1" || ev.SessionTitle != "Renamed in Grok" {
+		t.Fatalf("event %+v", ev)
+	}
+	gotA, _, _ := s.Get(a.ID)
+	gotB, _, _ := s.Get(b.ID)
+	gotOther, _, _ := s.Get(other.ID)
+	if gotA.SessionTitle != "Renamed in Grok" || gotB.SessionTitle != "Renamed in Grok" {
+		t.Fatalf("a=%q b=%q", gotA.SessionTitle, gotB.SessionTitle)
+	}
+	if gotA.Meta["session_title"] != "Renamed in Grok" {
+		t.Fatalf("meta %+v", gotA.Meta)
+	}
+	if gotOther.SessionTitle != "Keep" {
+		t.Fatalf("other %+v", gotOther)
+	}
+	if n := s.SetSessionTitle("sess-1", "Renamed in Grok"); n != 0 {
+		t.Fatalf("expected no-op, got %d", n)
+	}
+}
+
+func TestCreateRefreshesSiblingSessionTitle(t *testing.T) {
+	s := New()
+	old, err := s.Create(CreateRequest{Title: "one", Kind: KindLog, SessionID: "sess-1", SessionTitle: "Old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create(CreateRequest{Title: "two", Kind: KindLog, SessionID: "sess-1", SessionTitle: "New"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := s.Get(old.ID)
+	if got.SessionTitle != "New" {
+		t.Fatalf("sibling title %q", got.SessionTitle)
+	}
+}
+
 func TestParseKind(t *testing.T) {
 	k, err := ParseKind("Markdown")
 	if err != nil || k != KindMarkdown {

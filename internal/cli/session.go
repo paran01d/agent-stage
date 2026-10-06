@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/paran01d/agent-stage/internal/store"
 )
+
+const grokTitlePoll = time.Second
 
 type session struct {
 	ID    string
@@ -67,6 +71,45 @@ func firstEnv(keys ...string) string {
 	return ""
 }
 
+func watchGrokSessionTitles(ctx context.Context, st *store.Store) {
+	syncGrokSessionTitles(st)
+	t := time.NewTicker(grokTitlePoll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			syncGrokSessionTitles(st)
+		}
+	}
+}
+
+func syncGrokSessionTitles(st *store.Store) {
+	if st == nil {
+		return
+	}
+	seen := map[string]struct{}{}
+	for _, s := range st.List() {
+		id := s.SessionID
+		if id == "" && s.Meta != nil {
+			id = s.Meta["session_id"]
+		}
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		title := grokSessionTitle(id)
+		if title == "" {
+			continue
+		}
+		st.SetSessionTitle(id, title)
+	}
+}
+
 func grokSessionTitle(id string) string {
 	if id == "" {
 		return ""
@@ -88,16 +131,19 @@ func grokSessionTitle(id string) string {
 		return ""
 	}
 	var wrap struct {
+		Title          string `json:"title"`
 		GeneratedTitle string `json:"generated_title"`
 		SessionSummary string `json:"session_summary"`
 	}
 	if json.Unmarshal(raw, &wrap) != nil {
 		return ""
 	}
-	if t := strings.TrimSpace(wrap.GeneratedTitle); t != "" {
-		return t
+	for _, t := range []string{wrap.Title, wrap.GeneratedTitle, wrap.SessionSummary} {
+		if s := strings.TrimSpace(t); s != "" {
+			return s
+		}
 	}
-	return strings.TrimSpace(wrap.SessionSummary)
+	return ""
 }
 
 func shortSession(id string) string {
