@@ -66,7 +66,7 @@ func cmdDemo(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Fprintln(os.Stderr, daemon.StreamURLSession(c.BaseURL, logStream.SessionID, logStream.ID))
+	fmt.Fprintln(os.Stderr, streamLink(ctx, c, logStream.SessionID, logStream.ID))
 	reveal(ctx, daemon.StreamURLSession(c.BaseURL, logStream.SessionID, logStream.ID), logStream.ID, logStream.SessionID, false)
 
 	lines := []string{
@@ -94,7 +94,7 @@ func cmdDemo(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Fprintln(os.Stderr, c.BaseURL)
+	fmt.Fprintln(os.Stderr, viewerBase(ctx, c))
 	return 0
 }
 

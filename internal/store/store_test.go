@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateAppendAndList(t *testing.T) {
@@ -182,6 +183,84 @@ func TestCreateRefreshesSiblingSessionTitle(t *testing.T) {
 	got, _, _ := s.Get(old.ID)
 	if got.SessionTitle != "New" {
 		t.Fatalf("sibling title %q", got.SessionTitle)
+	}
+}
+
+func TestCleanDropsIdleKeepsLive(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck, err := s.Create(CreateRequest{Title: "stuck", Kind: KindLog, SessionID: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := s.Create(CreateRequest{Title: "live", Kind: KindLog, SessionID: "now"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.Create(CreateRequest{Title: "notes", Kind: KindMarkdown, SessionID: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-48 * time.Hour)
+	s.mu.Lock()
+	s.streams[stuck.ID].meta.CreatedAt = old
+	s.streams[stuck.ID].meta.UpdatedAt = old
+	s.streams[done.ID].meta.CreatedAt = old
+	s.streams[done.ID].meta.UpdatedAt = old
+	s.mu.Unlock()
+
+	if got := s.Clean(CleanFilter{}); got != nil {
+		t.Fatalf("empty filter removed %d", len(got))
+	}
+
+	gone := s.Clean(CleanFilter{Before: time.Now().UTC().Add(-24 * time.Hour)})
+	if len(gone) != 2 {
+		t.Fatalf("removed %d, want stuck + notes", len(gone))
+	}
+	if _, _, ok := s.Get(live.ID); !ok {
+		t.Fatal("live stream was removed")
+	}
+	if _, _, ok := s.Get(stuck.ID); ok {
+		t.Fatal("stuck stream remains")
+	}
+
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := reloaded.Get(stuck.ID); ok {
+		t.Fatal("stuck stream survived reload")
+	}
+	if _, _, ok := reloaded.Get(live.ID); !ok {
+		t.Fatal("live stream missing after reload")
+	}
+}
+
+func TestCleanFinishedKeepsRunning(t *testing.T) {
+	s := New()
+	running, err := s.Create(CreateRequest{Title: "run", Kind: KindLog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished, err := s.Create(CreateRequest{Title: "doc", Kind: KindMarkdown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-48 * time.Hour)
+	s.mu.Lock()
+	s.streams[running.ID].meta.UpdatedAt = old
+	s.streams[finished.ID].meta.UpdatedAt = old
+	s.mu.Unlock()
+
+	gone := s.Clean(CleanFilter{FinishedOnly: true, Before: time.Now().UTC().Add(-24 * time.Hour)})
+	if len(gone) != 1 || gone[0].ID != finished.ID {
+		t.Fatalf("removed %+v", gone)
+	}
+	if _, _, ok := s.Get(running.ID); !ok {
+		t.Fatal("old running stream removed by finished clean")
 	}
 }
 

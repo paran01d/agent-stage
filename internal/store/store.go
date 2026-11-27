@@ -372,6 +372,10 @@ func (s *Store) Close(id string, exitCode int) (Stream, error) {
 func (s *Store) Delete(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.deleteLocked(id)
+}
+
+func (s *Store) deleteLocked(id string) bool {
 	if _, ok := s.streams[id]; !ok {
 		return false
 	}
@@ -387,6 +391,56 @@ func (s *Store) Delete(id string) bool {
 	s.persistIndexLocked()
 	s.broadcastLocked(Event{Type: EventDeleted, StreamID: id})
 	return true
+}
+
+// CleanFilter selects streams to remove.
+// Before matches streams whose last activity is strictly earlier than that instant.
+// FinishedOnly keeps streams that are still running.
+// At least one of Before or FinishedOnly is required; an empty filter removes nothing.
+type CleanFilter struct {
+	Before       time.Time
+	FinishedOnly bool
+	SessionID    string
+}
+
+// Clean removes matching streams and returns the ones it removed.
+// Activity is UpdatedAt, so a command that is still writing stays, and a
+// stream stuck on "running" with no recent output does not.
+func (s *Store) Clean(f CleanFilter) []Stream {
+	if f.Before.IsZero() && !f.FinishedOnly {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := append([]string(nil), s.order...)
+	var gone []Stream
+	for _, id := range ids {
+		r, ok := s.streams[id]
+		if !ok {
+			continue
+		}
+		if f.SessionID != "" && streamSessionID(r.meta) != f.SessionID {
+			continue
+		}
+		if f.FinishedOnly && r.meta.Status == StatusRunning {
+			continue
+		}
+		if !f.Before.IsZero() && !activityTime(r.meta).Before(f.Before) {
+			continue
+		}
+		out := r.meta.Clone()
+		if s.deleteLocked(id) {
+			gone = append(gone, out)
+		}
+	}
+	return gone
+}
+
+func activityTime(st Stream) time.Time {
+	if !st.UpdatedAt.IsZero() {
+		return st.UpdatedAt
+	}
+	return st.CreatedAt
 }
 
 func (s *Store) Subscribe(buf int) (int, <-chan Event) {
@@ -512,19 +566,14 @@ func (s *Store) evictLocked() {
 			}
 		}
 		if victim == "" {
+			if len(s.order) == 0 {
+				return
+			}
 			victim = s.order[0]
 		}
-		delete(s.streams, victim)
-		filtered := s.order[:0]
-		for _, id := range s.order {
-			if id != victim {
-				filtered = append(filtered, id)
-			}
+		if !s.deleteLocked(victim) {
+			return
 		}
-		s.order = filtered
-		s.persistRemoveLocked(victim)
-		s.persistIndexLocked()
-		s.broadcastLocked(Event{Type: EventDeleted, StreamID: victim})
 	}
 }
 

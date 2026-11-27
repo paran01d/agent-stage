@@ -19,11 +19,31 @@
         <span id="count" class="quiet"></span>
       </div>
     </header>
-    <div class="shell">
+    <form id="login" class="login hidden">
+      <h1>Open this board</h1>
+      <p>Paste the agent token from <code>stage cloud login</code>.</p>
+      <input id="login-token" type="password" autocomplete="current-password" aria-label="Agent token" spellcheck="false">
+      <button type="submit">open</button>
+      <p id="login-error" class="quiet"></p>
+    </form>
+    <div class="shell" id="shell">
       <aside class="rail">
         <div class="rail-head">
           <span>Streams</span>
-          <button id="clear-ended" class="ghost" type="button" title="Remove finished streams in this session">clean</button>
+          <div class="clean-wrap">
+            <button id="clear-ended" class="ghost" type="button" title="Remove finished streams in this session">clean</button>
+            <button id="clean-more" class="ghost clean-more" type="button" aria-expanded="false" aria-haspopup="menu" aria-label="Clean streams idle longer than a chosen time" title="Remove streams idle longer than a chosen time, in every session">▾</button>
+            <div id="clean-menu" class="clean-menu hidden" role="menu">
+              <p>Idle longer than, all sessions</p>
+              <button type="button" data-older="1h">1 hour</button>
+              <button type="button" data-older="1d">1 day</button>
+              <button type="button" data-older="7d">7 days</button>
+              <form id="clean-form">
+                <input id="clean-older" value="1d" aria-label="Idle longer than" spellcheck="false" autocomplete="off">
+                <button type="submit" class="ghost">clean</button>
+              </form>
+            </div>
+          </div>
         </div>
         <div id="session-bar" class="session-bar hidden"></div>
         <nav id="stream-list" class="stream-list"></nav>

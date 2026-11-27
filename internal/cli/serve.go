@@ -9,10 +9,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paran01d/agent-stage/internal/cloudlink"
 	"github.com/paran01d/agent-stage/internal/config"
 	"github.com/paran01d/agent-stage/internal/daemon"
+	cloudpump "github.com/paran01d/agent-stage/internal/pump"
 	"github.com/paran01d/agent-stage/internal/server"
-	"github.com/paran01d/agent-stage/internal/share"
 	"github.com/paran01d/agent-stage/internal/store"
 	"github.com/paran01d/agent-stage/web"
 )
@@ -26,6 +27,9 @@ func cmdServe(ctx context.Context, args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if config.Cloud() {
+		return serveCloud(ctx)
+	}
 
 	if !*foreground && !*backgroundChild {
 		if info, _, ok := daemon.Alive(ctx); ok {
@@ -34,21 +38,25 @@ func cmdServe(ctx context.Context, args []string) int {
 				url = info.URL
 			}
 			fmt.Println(url)
+			if info != nil && info.TailscaleURL != "" {
+				fmt.Println(info.TailscaleURL)
+			}
 			maybeOpen(url, *open)
 			return 0
 		}
 	}
 
-	ln, err := daemon.Listen()
+	ln, tsLn, ts, err := daemon.ListenAll()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	info := daemon.Info{
-		PID:       os.Getpid(),
-		Addr:      ln.Addr().String(),
-		URL:       config.PublicURL(),
-		StartedAt: time.Now().UTC(),
+		PID:          os.Getpid(),
+		Addr:         ln.Addr().String(),
+		URL:          config.PublicURL(),
+		TailscaleURL: tailscaleURL(ts),
+		StartedAt:    time.Now().UTC(),
 	}
 	if err := daemon.WriteInfo(info); err != nil {
 		_ = ln.Close()
@@ -67,21 +75,28 @@ func cmdServe(ctx context.Context, args []string) int {
 	go watchGrokSessionTitles(runCtx, st)
 
 	srv := server.New(st, web.FS)
-	html, err := web.FS.ReadFile("share.html")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "share page unavailable: %v\n", err)
+	srv.ViewerURL = info.TailscaleURL
+	srv.SetBaseContext(runCtx)
+	ctrl := cloudpump.NewController(st)
+	srv.Cloud = ctrl
+	srv.Shares = cloudpump.NewRemote(ctrl)
+	if cfg, err := config.LoadCloud(); err == nil && cfg.URL != "" && cfg.Token != "" {
+		ctrl.Configure(runCtx, cloudlink.Link{URL: cfg.URL, Token: cfg.Token, Machine: cfg.Machine})
 	}
-	srv.Shares = &share.Sharer{
-		StageURL:   info.URL,
-		ViewerHTML: html,
-		Log:        srv.Logger.Printf,
-	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		errCh <- srv.Serve(ln)
 	}()
+	if tsLn != nil {
+		go func() {
+			errCh <- srv.Serve(tsLn)
+		}()
+	}
 
 	fmt.Fprintf(os.Stderr, "agent-stage listening on %s\n", info.URL)
+	if info.TailscaleURL != "" {
+		fmt.Fprintf(os.Stderr, "agent-stage tailscale %s\n", info.TailscaleURL)
+	}
 	maybeOpen(info.URL, *open)
 
 	sigc := make(chan os.Signal, 1)
@@ -102,4 +117,15 @@ func cmdServe(ctx context.Context, args []string) int {
 	_ = srv.Close()
 	_ = os.Remove(config.DaemonPath())
 	return 0
+}
+
+func tailscaleURL(ts config.TailscaleEndpoint) string {
+	if ts.IP == "" {
+		return ""
+	}
+	host := ts.IP
+	if ts.DNSName != "" {
+		host = ts.DNSName
+	}
+	return "http://" + host + ":" + config.Port()
 }

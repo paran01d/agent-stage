@@ -57,7 +57,9 @@ stage serve --open
 stage run --title "tests" -- go test ./...
 ```
 
-The UI is `http://127.0.0.1:9847`. Each stream has a deep link, `http://127.0.0.1:9847/#s=s_…`, which `stage` prints on stderr.
+On this machine the UI is `http://127.0.0.1:9847`. `stage` prints each stream's deep link on stderr. When Tailscale is up that link uses the tailnet name (`http://<magicdns>:9847/#g=…&s=…`) so another of your computers can open it. `--open` still uses localhost on this machine.
+
+Each stream row shows when it opened and how long it has been open. A session chip shows how long since that session last updated. **clean** removes finished streams in the current session. The ▾ next to it removes every stream whose last update is older than 1 hour, 1 day, 7 days, or a duration you type (`12h`, `30m`, `1w`, `1 day`). That includes a stream marked running when its last output is older than the cutoff.
 
 ## CLI
 
@@ -68,8 +70,12 @@ The UI is `http://127.0.0.1:9847`. Each stream has a deep link, `http://127.0.0.
 | `stage log --title T` | Read stdin into a live log |
 | `stage show --kind K --file P` | Push a document/image/url into the UI |
 | `stage status` / `stage stop` / `stage url` | Daemon control |
-| `stage list` / `stage close <id>` | Stream control |
-| `stage share <id>` | Publish one stream to [ntfy.sh](https://ntfy.sh) |
+| `stage list` / `stage close <id>` | Stream control. `list` shows when each stream opened and how long it has been idle |
+| `stage clean --older 1d` | Remove streams with no update for longer than that (`12h`, `30m`, `1w`, `1 day`). A silent "running" stream is included; one that is still writing is kept |
+| `stage clean --finished` | Remove streams that are not running, in every session |
+| `stage share <id>` | Copy a cloud link for one stream (`stage cloud login` first) |
+| `stage cloud login --url URL --token TOKEN` | Send this machine's streams to the shared board |
+| `stage cloud status` / `logout` / `url` | Pump control |
 | `stage demo` | Push a sample log, markdown page, and HTML card |
 
 Kinds: `log`, `markdown` (including ` ```mermaid ` fences), `html`, `json`, `image`, `url`, `text`, `diff`.
@@ -82,13 +88,18 @@ Streams are grouped by agent session (`GROK_SESSION_ID` / `CLAUDE_SESSION_ID`, o
 
 ## Share one stream
 
-`stage share <id>` publishes that stream to the public ntfy.sh server and prints a link. The same action is the **share** button on the open pane (`s`). Sharing a stream that is already shared returns the same link. The daemon keeps following a live stream after the command returns. Nothing else is sent unless you share.
+The board that other people, and your other computers, open runs as one container on Cloud Run. Each laptop still runs a local daemon. After `stage cloud login`, that daemon pumps its streams to the container. Agents keep talking to `127.0.0.1:9847`. A cold start does not block `stage run`.
 
-Each message is sealed with AES-GCM before it is published. The key is only in the link fragment (`#k=…`), which is not sent to ntfy or to the page host. Anyone with the full link can read the stream. ntfy.sh stores ciphertext and can see the topic name.
+```bash
+stage cloud login --url https://….run.app --token "$STAGE_AGENT_TOKEN"
+stage share s_abc123
+```
 
-The link opens a small decrypting page. That page is a static file (uploaded to litterbox.catbox.moe, kept about 60 hours and reused). If that upload fails, the link is the same page on this machine at `/share`, which only works here. Opening the bare ntfy topic shows ciphertext.
+`stage share <id>` and the **share** button (`s`) return `https://<board>/s/<token>`. The token is the secret. Opening it shows that one stream in the real UI, including a stream that is still running. A second share of the same stream returns the same link. `stage share --stop <id>` revokes it.
 
-A finished stream is one message. A stream that is still running is followed until it exits (or you interrupt `stage share`). Live output is held on the machine and published as a single message every 30 seconds (`--every`). ntfy.sh only accepts about 4KB inline, so a window bigger than that keeps the newest bytes and prefixes how much was left out. One publish per window stays inside the public server's per-IP rate limit.
+The board itself asks for the agent token once and stores it in a cookie. Share links do not carry that token. Two laptops show up as separate session chips, with the machine name on the chip.
+
+Nothing is sent until you log in. The container is one instance (`--max-instances=1`) with the board in memory, snapshotted to a private GCS bucket about once a second. Deploy it with `make cloud-deploy` (see `scripts/cloud-deploy.sh`). The GCP account is the deploy identity. Viewers use the agent token, not Google sign-in.
 
 ## How agents should use it
 
@@ -103,17 +114,20 @@ The plugin also starts the daemon on session start (`stage url`) without opening
 
 ## HTTP API
 
-The daemon listens on `127.0.0.1:9847` (override with `AGENT_STAGE_PORT` / `AGENT_STAGE_BIND`).
+The daemon listens on `127.0.0.1:9847` (override with `AGENT_STAGE_PORT` / `AGENT_STAGE_BIND`). When Tailscale is running it also listens on this machine's tailnet address, so another of your computers can open `http://<magicdns>:9847`. `AGENT_STAGE_TAILSCALE=0` keeps it on localhost only. The tailnet listener has the same open access as localhost.
 
 - `GET /api/v1/health`
 - `GET|POST /api/v1/streams`
+- `POST /api/v1/clean` — `{ "older_than": "1d" }` and/or `{ "finished": true }`
 - `GET|PATCH|DELETE /api/v1/streams/{id}`
 - `POST /api/v1/streams/{id}/append`
 - `GET|PUT /api/v1/streams/{id}/content`
 - `POST /api/v1/session` — set a session group's title (`session_id`, `title`)
 - `GET /api/v1/events` — SSE (`snapshot`, `created`, `append`, `updated`, `closed`, `deleted`, `session`, `focus`)
 
-The daemon binds to localhost. Stream metadata and bodies are stored under `~/.agent-stage/streams/` so a browser refresh or daemon restart keeps the panes. `stage share` is the only command that sends a stream off the machine.
+The daemon binds to localhost, and to the Tailscale address when that network is up. Stream metadata and bodies are stored under `~/.agent-stage/streams/` so a browser refresh or daemon restart keeps the panes. After `stage cloud login`, the daemon also pumps those streams to the Cloud Run board. The tailnet address is for your own computers. Share links for anyone else still come from the cloud board.
+
+Cloud Run sets `STAGE_AGENT_TOKEN`, `STAGE_DATA_BUCKET`, and `PORT`. `STAGE_PUBLIC_URL` is the origin embedded in share links.
 
 ## Layout
 

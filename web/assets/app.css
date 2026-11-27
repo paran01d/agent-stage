@@ -27,6 +27,35 @@ a { color: var(--accent); }
 
 #app { display: flex; flex-direction: column; height: 100%; }
 
+.login {
+  margin: 12vh auto 0;
+  width: min(420px, calc(100% - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.login.hidden { display: none; }
+.login h1 { font-size: 22px; font-weight: 650; margin: 0; }
+.login p { margin: 0; color: var(--muted); }
+.login input {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.login button {
+  align-self: start;
+  background: var(--accent-dim);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+body.shared #share,
+body.shared #dismiss,
+body.shared .clean-wrap { display: none; }
+
 .top {
   display: flex;
   align-items: center;
@@ -67,6 +96,8 @@ a { color: var(--accent); }
   min-height: 0;
 }
 .rail-head {
+  position: relative;
+  z-index: 2;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -75,6 +106,59 @@ a { color: var(--accent); }
   font-size: var(--font-tiny);
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+.clean-wrap { position: relative; display: flex; }
+.clean-wrap > #clear-ended { border-radius: 7px 0 0 7px; border-right-width: 0; }
+.clean-wrap > .clean-more {
+  border-radius: 0 7px 7px 0;
+  padding: 4px 7px;
+}
+.clean-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 15rem;
+  padding: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--font-small);
+  color: var(--text);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 35%);
+}
+.clean-menu p { margin: 0 0 4px; color: var(--muted); font-size: var(--font-tiny); }
+.clean-menu button[data-older] {
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.clean-menu button[data-older]:hover { background: var(--bg); }
+.clean-menu form {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.clean-menu input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  color: var(--text);
+  font-size: var(--font-small);
 }
 .session-bar {
   display: flex;

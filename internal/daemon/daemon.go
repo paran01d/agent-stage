@@ -16,10 +16,11 @@ import (
 )
 
 type Info struct {
-	PID       int       `json:"pid"`
-	Addr      string    `json:"addr"`
-	URL       string    `json:"url"`
-	StartedAt time.Time `json:"started_at"`
+	PID          int       `json:"pid"`
+	Addr         string    `json:"addr"`
+	URL          string    `json:"url"`
+	TailscaleURL string    `json:"tailscale_url,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
 }
 
 func ReadInfo() (*Info, error) {
@@ -161,6 +162,28 @@ func Stop(ctx context.Context) error {
 func Listen() (net.Listener, error) {
 	cfg := net.ListenConfig{}
 	return cfg.Listen(context.Background(), "tcp", config.ListenAddr())
+}
+
+// ListenAll listens on the local address and, when Tailscale is up, on the
+// tailnet address as well. Agents keep using localhost. A laptop on the
+// tailnet opens the second address. The tailnet listener is best-effort:
+// if it cannot bind, the local listener is still returned.
+func ListenAll() (local net.Listener, tailscale net.Listener, ts config.TailscaleEndpoint, err error) {
+	local, err = Listen()
+	if err != nil {
+		return nil, nil, config.TailscaleEndpoint{}, err
+	}
+	ts = config.Tailscale()
+	if ts.IP == "" {
+		return local, nil, config.TailscaleEndpoint{}, nil
+	}
+	cfg := net.ListenConfig{}
+	tailscale, err = cfg.Listen(context.Background(), "tcp", net.JoinHostPort(ts.IP, config.Port()))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tailscale listen %s: %v\n", ts.IP, err)
+		return local, nil, config.TailscaleEndpoint{}, nil
+	}
+	return local, tailscale, ts, nil
 }
 
 func OpenBrowser(url string) error {

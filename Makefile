@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 GOFLAGS ?=
 
-.PHONY: build install install-skills test run demo clean fmt
+.PHONY: build install install-skills test run demo clean fmt cloud-deploy
 
 build:
 	go build $(GOFLAGS) -o bin/stage ./cmd/stage
@@ -37,6 +37,9 @@ demo: build
 
 fmt:
 	gofmt -w ./cmd ./internal
+
+cloud-deploy:
+	sh scripts/cloud-deploy.sh
 
 clean:
 	rm -rf bin

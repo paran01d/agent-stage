@@ -116,9 +116,8 @@ func cmdShow(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	url := daemon.StreamURLSession(c.BaseURL, sess.ID, streamID)
-	fmt.Fprintln(os.Stderr, url)
-	reveal(ctx, url, streamID, sess.ID, *open)
+	fmt.Fprintln(os.Stderr, streamLink(ctx, c, sess.ID, streamID))
+	reveal(ctx, daemon.StreamURLSession(c.BaseURL, sess.ID, streamID), streamID, sess.ID, *open)
 	return 0
 }
 

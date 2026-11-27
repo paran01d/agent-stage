@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/paran01d/agent-stage/internal/config"
 	"github.com/paran01d/agent-stage/internal/daemon"
@@ -24,7 +25,10 @@ Usage:
   stage show  [--title NAME] [--kind KIND] [--file PATH] [--url URL] [--open]
   stage list
   stage close <id>
-  stage share [--every 30s] [--topic NAME] [--server URL] [--open] <id>
+  stage clean --older 1d [--finished] [--session ID]
+  stage share [--stop] [--open] <id>
+  stage cloud login --url URL --token TOKEN
+  stage cloud status|logout|url
   stage demo  [--open]
 
 Kinds: log, markdown, html, json, image, url, text, diff
@@ -39,15 +43,27 @@ Show something better in a browser:
   stage show --title "Plan" --kind markdown --file plan.md
   stage show --title "App" --kind url --url http://localhost:3000
 
-Share one stream. The link fragment is the key; ntfy.sh only stores ciphertext:
+Share one stream. The link is on the cloud board; run stage cloud login first:
   stage share s_abc123
 
+Remove streams idle longer than a duration (1d, 12h, 30m, 1w, "1 day").
+A stream that is still running but silent is included. A live stream is kept.
+  stage clean --older 1d
+  stage clean --finished
+
 Environment:
-  AGENT_STAGE_PORT   default 9847
-  AGENT_STAGE_BIND   default 127.0.0.1
+  AGENT_STAGE_PORT       default 9847
+  AGENT_STAGE_BIND       default 127.0.0.1. Also listens on the Tailscale address when Tailscale is up
+  AGENT_STAGE_TAILSCALE  set 0 to stay on localhost only
   AGENT_STAGE_URL    override daemon URL (tests / remote)
   AGENT_STAGE_HOME   default ~/.agent-stage (streams persist here)
   GROK_SESSION_ID    groups streams per Grok session (also CLAUDE_SESSION_ID)
+
+Cloud board (set on the container, not on the laptop):
+  STAGE_AGENT_TOKEN  required together with STAGE_DATA_BUCKET
+  STAGE_DATA_BUCKET  GCS bucket for the board
+  STAGE_PUBLIC_URL   origin used in share links
+  PORT               listen port when those two are set
 `
 
 func Main() int {
@@ -77,8 +93,12 @@ func Main() int {
 		return cmdList(ctx)
 	case "close":
 		return cmdClose(ctx, args)
+	case "clean":
+		return cmdClean(ctx, args)
 	case "share":
 		return cmdShare(ctx, args)
+	case "cloud":
+		return cmdCloud(ctx, args)
 	case "demo":
 		return cmdDemo(ctx, args)
 	case "help", "-h", "--help":
@@ -107,6 +127,9 @@ func cmdStatus(ctx context.Context) int {
 		pid = info.PID
 	}
 	fmt.Printf("up  %s  pid=%d\n", url, pid)
+	if info != nil && info.TailscaleURL != "" {
+		fmt.Printf("tailscale  %s\n", info.TailscaleURL)
+	}
 	return 0
 }
 
@@ -156,9 +179,75 @@ func cmdList(ctx context.Context) int {
 		if sess == "" {
 			sess = "-"
 		}
-		fmt.Printf("%s  %-9s  %-8s  %-24s  %s\n", st.ID, st.Kind, extra, trunc(sess, 24), st.Title)
+		fmt.Printf("%s  %-9s  %-8s  %-24s  %-28s  %s\n", st.ID, st.Kind, extra, trunc(sess, 24), streamWhen(st), st.Title)
 	}
 	return 0
+}
+
+func cmdClean(ctx context.Context, args []string) int {
+	fs := flag.NewFlagSet("clean", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	older := fs.String("older", "", "remove streams idle longer than this (1d, 12h, 30m, 1w)")
+	finished := fs.Bool("finished", false, "only streams that are not running")
+	sessionID := fs.String("session", "", "limit to one session id")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*older) == "" && !*finished {
+		fmt.Fprintln(os.Stderr, "usage: stage clean --older 1d [--finished] [--session ID]")
+		return 2
+	}
+	if strings.TrimSpace(*older) != "" {
+		if _, err := store.ParseAge(*older); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
+	c, err := ensureClient(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	gone, err := c.Clean(ctx, *older, *finished, *sessionID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	for _, st := range gone {
+		fmt.Printf("removed %s  %s\n", st.ID, st.Title)
+	}
+	fmt.Printf("removed %d\n", len(gone))
+	return 0
+}
+
+func streamWhen(st store.Stream) string {
+	if st.CreatedAt.IsZero() {
+		return "-"
+	}
+	opened := fmt.Sprintf("opened %s (%s)", st.CreatedAt.Local().Format("Jan 2 15:04"), formatAge(time.Since(st.CreatedAt)))
+	if !st.UpdatedAt.IsZero() && st.UpdatedAt.Sub(st.CreatedAt) > time.Minute {
+		opened += fmt.Sprintf(" idle %s", formatAge(time.Since(st.UpdatedAt)))
+	}
+	return opened
+}
+
+func formatAge(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return "now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	if d < 14*24*time.Hour {
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+	return fmt.Sprintf("%dw", int(d.Hours()/(24*7)))
 }
 
 func cmdClose(ctx context.Context, args []string) int {

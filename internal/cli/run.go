@@ -59,9 +59,8 @@ func cmdRun(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	url := daemon.StreamURLSession(c.BaseURL, st.SessionID, st.ID)
-	fmt.Fprintln(os.Stderr, url)
-	reveal(ctx, url, st.ID, st.SessionID, *open)
+	fmt.Fprintln(os.Stderr, streamLink(ctx, c, st.SessionID, st.ID))
+	reveal(ctx, daemon.StreamURLSession(c.BaseURL, st.SessionID, st.ID), st.ID, st.SessionID, *open)
 
 	code := execAndStream(ctx, c, st.ID, wd, cmdArgs)
 	if _, err := c.CloseStream(context.Background(), st.ID, code); err != nil {
@@ -104,9 +103,8 @@ func cmdLog(ctx context.Context, args []string) int {
 		streamID = st.ID
 		sess.ID = st.SessionID
 	}
-	url := daemon.StreamURLSession(c.BaseURL, sess.ID, streamID)
-	fmt.Fprintln(os.Stderr, url)
-	reveal(ctx, url, streamID, sess.ID, *open)
+	fmt.Fprintln(os.Stderr, streamLink(ctx, c, sess.ID, streamID))
+	reveal(ctx, daemon.StreamURLSession(c.BaseURL, sess.ID, streamID), streamID, sess.ID, *open)
 
 	code := 0
 	if err := pump(os.Stdin, os.Stdout, c, streamID); err != nil && err != io.EOF {

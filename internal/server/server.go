@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,27 +14,42 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/paran01d/agent-stage/internal/cloudlink"
 	"github.com/paran01d/agent-stage/internal/store"
 )
 
 const maxBody = 8 << 20
 
+const sessionCookie = "stage_session"
+
 type Server struct {
-	Store  *store.Store
-	Web    fs.FS
-	Logger *log.Logger
-	Shares Sharer
-	http   *http.Server
+	Store     *store.Store
+	Web       fs.FS
+	Logger    *log.Logger
+	Shares    Sharer
+	Cloud     cloudlink.Control
+	Token     string
+	PublicURL string
+	// ViewerURL is the origin printed in stream links. The local daemon
+	// sets this to the Tailscale address when one is bound.
+	ViewerURL string
+	// WaitReady makes API calls return 503 until SetReady(true).
+	// The cloud process uses this while it takes the lock and loads the board.
+	WaitReady bool
+	ready     atomic.Bool
+	life      context.Context
+	http      *http.Server
 }
 
-// Sharer publishes one stream and returns the link a person opens.
-// A second call for the same id returns the link already handed out.
+// Sharer mints a read link for one stream. A second call returns the same link.
 type Sharer interface {
-	Share(ctx context.Context, id, every, topic, ntfyServer, viewer string) (url string, live bool, err error)
-	Current(id string) (url string, live bool, ok bool)
-	Stop(id string)
+	Share(ctx context.Context, id, publicBase string) (url string, err error)
+	Current(ctx context.Context, id, publicBase string) (url string, ok bool)
+	Stop(ctx context.Context, id string) error
+	Resolve(token string) (streamID string, ok bool)
 }
 
 func New(st *store.Store, web fs.FS) *Server {
@@ -52,11 +68,25 @@ func New(st *store.Store, web fs.FS) *Server {
 	return s
 }
 
+func (s *Server) SetReady(ready bool) {
+	s.ready.Store(ready)
+}
+
+func (s *Server) SetBaseContext(ctx context.Context) {
+	s.life = ctx
+	s.http.BaseContext = func(net.Listener) context.Context { return ctx }
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.http.Shutdown(ctx)
+}
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/streams", s.handleList)
 	mux.HandleFunc("POST /api/v1/streams", s.handleCreate)
+	mux.HandleFunc("POST /api/v1/clean", s.handleClean)
 	mux.HandleFunc("GET /api/v1/streams/{id}", s.handleGet)
 	mux.HandleFunc("PATCH /api/v1/streams/{id}", s.handlePatch)
 	mux.HandleFunc("DELETE /api/v1/streams/{id}", s.handleDelete)
@@ -65,6 +95,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/streams/{id}/content", s.handleGetContent)
 	mux.HandleFunc("GET /api/v1/streams/{id}/share", s.handleShareGet)
 	mux.HandleFunc("POST /api/v1/streams/{id}/share", s.handleShareStart)
+	mux.HandleFunc("DELETE /api/v1/streams/{id}/share", s.handleShareStop)
+	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
+	mux.HandleFunc("GET /api/v1/cloud", s.handleCloudGet)
+	mux.HandleFunc("POST /api/v1/cloud", s.handleCloudPost)
+	mux.HandleFunc("DELETE /api/v1/cloud", s.handleCloudDelete)
+	mux.HandleFunc("GET /api/v1/shared/{token}", s.handleSharedGet)
+	mux.HandleFunc("GET /api/v1/shared/{token}/content", s.handleSharedContent)
+	mux.HandleFunc("GET /api/v1/shared/{token}/events", s.handleSharedEvents)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("POST /api/v1/focus", s.handleFocus)
 	mux.HandleFunc("POST /api/v1/session", s.handleSession)
@@ -73,9 +111,10 @@ func (s *Server) routes() http.Handler {
 		mux.Handle("GET /assets/", noStore(fileServer))
 		mux.HandleFunc("GET /{$}", s.handleIndex)
 		mux.HandleFunc("GET /index.html", s.handleIndex)
-		mux.HandleFunc("GET /share", s.handleShare)
+		mux.HandleFunc("GET /s/{token}", s.handleIndex)
+		mux.HandleFunc("GET /s/{token}/", s.handleIndex)
 	}
-	return withAccess(mux)
+	return s.guard(withAccess(mux))
 }
 
 func (s *Server) Serve(l net.Listener) error {
@@ -95,10 +134,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	s.serveHTML(w, r, "index.html")
 }
 
-func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
-	s.serveHTML(w, r, "share.html")
-}
-
 func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, name string) {
 	b, err := fs.ReadFile(s.Web, name)
 	if err != nil {
@@ -107,15 +142,21 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, name string) 
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write(b)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":   true,
-		"pid":  os.Getpid(),
-		"time": time.Now().UTC(),
-	})
+	body := map[string]any{
+		"ok":    true,
+		"ready": !s.WaitReady || s.ready.Load(),
+		"pid":   os.Getpid(),
+		"time":  time.Now().UTC(),
+	}
+	if s.ViewerURL != "" {
+		body["url"] = s.ViewerURL
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) handleFocus(w http.ResponseWriter, r *http.Request) {
@@ -189,6 +230,43 @@ func (s *Server) handlePatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+func (s *Server) handleClean(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OlderThan string `json:"older_than"`
+		Finished  bool   `json:"finished"`
+		SessionID string `json:"session_id"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	filter := store.CleanFilter{
+		FinishedOnly: req.Finished,
+		SessionID:    strings.TrimSpace(req.SessionID),
+	}
+	if strings.TrimSpace(req.OlderThan) != "" {
+		d, err := store.ParseAge(req.OlderThan)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		filter.Before = time.Now().UTC().Add(-d)
+	}
+	if filter.Before.IsZero() && !filter.FinishedOnly {
+		writeError(w, http.StatusBadRequest, errors.New("older_than or finished is required"))
+		return
+	}
+	gone := s.Store.Clean(filter)
+	out := make([]map[string]string, 0, len(gone))
+	for _, st := range gone {
+		if s.Shares != nil {
+			_ = s.Shares.Stop(r.Context(), st.ID)
+		}
+		out = append(out, map[string]string{"id": st.ID, "title": st.Title})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": len(out), "streams": out})
+}
+
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.Store.Delete(id) {
@@ -196,7 +274,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Shares != nil {
-		s.Shares.Stop(id)
+		_ = s.Shares.Stop(r.Context(), id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -206,43 +284,54 @@ func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("not shared"))
 		return
 	}
-	url, live, ok := s.Shares.Current(r.PathValue("id"))
+	id := r.PathValue("id")
+	url, ok := s.Shares.Current(r.Context(), id, s.publicBase(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, errors.New("not shared"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": url, "live": live})
+	st, _, found := s.Store.Get(id)
+	writeJSON(w, http.StatusOK, map[string]any{"url": url, "live": found && st.Status == store.StatusRunning})
 }
 
 func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 	if s.Shares == nil {
-		writeError(w, http.StatusServiceUnavailable, errors.New("sharing is not available"))
+		writeError(w, http.StatusServiceUnavailable, errors.New("run stage cloud login"))
 		return
 	}
-	var req struct {
-		Every  string `json:"every"`
-		Topic  string `json:"topic"`
-		Server string `json:"server"`
-		Viewer string `json:"viewer"`
+	id := r.PathValue("id")
+	st, _, ok := s.Store.Get(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("stream not found"))
+		return
 	}
-	if r.ContentLength != 0 {
-		if err := readJSON(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-	}
-	url, live, err := s.Shares.Share(r.Context(), r.PathValue("id"), req.Every, req.Topic, req.Server, req.Viewer)
+	url, err := s.Shares.Share(r.Context(), id, s.publicBase(r))
 	if err != nil {
 		status := http.StatusBadGateway
 		if strings.Contains(err.Error(), "not found") {
 			status = http.StatusNotFound
-		} else if strings.Contains(err.Error(), "every") || strings.Contains(err.Error(), "topic") {
-			status = http.StatusBadRequest
+		} else if strings.Contains(err.Error(), "cloud login") {
+			status = http.StatusServiceUnavailable
 		}
 		writeError(w, status, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"url": url, "live": live})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"url":  url,
+		"live": st.Status == store.StatusRunning,
+	})
+}
+
+func (s *Server) handleShareStop(w http.ResponseWriter, r *http.Request) {
+	if s.Shares == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("run stage cloud login"))
+		return
+	}
+	if err := s.Shares.Stop(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleAppend(w http.ResponseWriter, r *http.Request) {
@@ -379,6 +468,272 @@ func withAccess(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.WaitReady && !s.ready.Load() && !startingOpen(r) {
+			writeError(w, http.StatusServiceUnavailable, errors.New("starting"))
+			return
+		}
+		if s.needsAuth(r) && !s.authed(r) {
+			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func startingOpen(r *http.Request) bool {
+	if r.URL.Path == "/api/v1/health" {
+		return true
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/login" {
+		return true
+	}
+	if r.Method != http.MethodGet {
+		return false
+	}
+	p := r.URL.Path
+	return p == "/" || p == "/index.html" || strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/s/")
+}
+
+func (s *Server) needsAuth(r *http.Request) bool {
+	if s.Token == "" {
+		return false
+	}
+	p := r.URL.Path
+	if p == "/api/v1/health" {
+		return false
+	}
+	if r.Method == http.MethodPost && p == "/api/v1/login" {
+		return false
+	}
+	if strings.HasPrefix(p, "/api/v1/shared/") {
+		return false
+	}
+	if r.Method == http.MethodGet && (p == "/" || p == "/index.html" || strings.HasPrefix(p, "/assets/") || strings.HasPrefix(p, "/s/")) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) authed(r *http.Request) bool {
+	if subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(s.Token)) == 1 {
+		return true
+	}
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.Token)) == 1
+}
+
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, prefix) {
+		return strings.TrimSpace(h[len(prefix):])
+	}
+	return ""
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Token == "" {
+		writeError(w, http.StatusNotFound, errors.New("login is not enabled"))
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(s.Token)) != 1 {
+		writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    s.Token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secureCookie(r),
+		MaxAge:   30 * 24 * 3600,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func secureCookie(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func (s *Server) publicBase(r *http.Request) string {
+	if s.PublicURL != "" {
+		return strings.TrimRight(s.PublicURL, "/")
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if proto == "" {
+		if r.TLS != nil {
+			proto = "https"
+		} else {
+			proto = "http"
+		}
+	}
+	return proto + "://" + r.Host
+}
+
+func (s *Server) sharedStream(w http.ResponseWriter, r *http.Request) (store.Stream, []byte, bool) {
+	if s.Shares == nil {
+		writeError(w, http.StatusNotFound, errors.New("not shared"))
+		return store.Stream{}, nil, false
+	}
+	id, ok := s.Shares.Resolve(r.PathValue("token"))
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("share not found"))
+		return store.Stream{}, nil, false
+	}
+	st, body, ok := s.Store.Get(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("stream not found"))
+		return store.Stream{}, nil, false
+	}
+	return st, body, true
+}
+
+func (s *Server) handleSharedGet(w http.ResponseWriter, r *http.Request) {
+	st, _, ok := s.sharedStream(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleSharedContent(w http.ResponseWriter, r *http.Request) {
+	st, body, ok := s.sharedStream(w, r)
+	if !ok {
+		return
+	}
+	ct := st.ContentType
+	if ct == "" {
+		ct = "text/plain; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Seq", strconv.FormatInt(st.Seq, 10))
+	w.Header().Set("X-Stream-Id", st.ID)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
+}
+
+func (s *Server) handleSharedEvents(w http.ResponseWriter, r *http.Request) {
+	st, _, ok := s.sharedStream(w, r)
+	if !ok {
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	subID, ch := s.Store.Subscribe(256)
+	defer s.Store.Unsubscribe(subID)
+	ctx := r.Context()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			filtered, keep := filterShareEvent(ev, st.ID)
+			if !keep {
+				continue
+			}
+			b, err := json.Marshal(filtered)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func filterShareEvent(ev store.Event, id string) (store.Event, bool) {
+	if ev.Type == store.EventSnapshot {
+		var one []store.Stream
+		for _, st := range ev.Streams {
+			if st.ID == id {
+				one = append(one, st)
+			}
+		}
+		ev.Streams = one
+		return ev, true
+	}
+	if ev.Type == store.EventFocus {
+		return ev, false
+	}
+	if ev.StreamID == id {
+		return ev, true
+	}
+	if ev.Stream != nil && ev.Stream.ID == id {
+		return ev, true
+	}
+	return ev, false
+}
+
+func (s *Server) handleCloudGet(w http.ResponseWriter, r *http.Request) {
+	if s.Cloud == nil {
+		writeError(w, http.StatusNotFound, errors.New("cloud pump is not running"))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Cloud.Status())
+}
+
+func (s *Server) handleCloudPost(w http.ResponseWriter, r *http.Request) {
+	if s.Cloud == nil {
+		writeError(w, http.StatusNotFound, errors.New("cloud pump is not running"))
+		return
+	}
+	var link cloudlink.Link
+	if err := readJSON(r, &link); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx := s.life
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.Cloud.Configure(ctx, link)
+	writeJSON(w, http.StatusOK, s.Cloud.Status())
+}
+
+func (s *Server) handleCloudDelete(w http.ResponseWriter, r *http.Request) {
+	if s.Cloud == nil {
+		writeError(w, http.StatusNotFound, errors.New("cloud pump is not running"))
+		return
+	}
+	s.Cloud.Stop()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func noStore(next http.Handler) http.Handler {

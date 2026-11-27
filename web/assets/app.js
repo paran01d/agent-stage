@@ -1,3 +1,17 @@
+const shareMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
+const shareToken = shareMatch ? decodeURIComponent(shareMatch[1]) : "";
+
+function streamAPI(id, rest) {
+  const tail = rest || "";
+  if (shareToken) return `/api/v1/shared/${encodeURIComponent(shareToken)}${tail}`;
+  return `/api/v1/streams/${encodeURIComponent(id)}${tail}`;
+}
+
+function eventsURL() {
+  if (shareToken) return `/api/v1/shared/${encodeURIComponent(shareToken)}/events`;
+  return "/api/v1/events";
+}
+
 const state = {
   streams: new Map(),
   selected: null,
@@ -31,7 +45,16 @@ const els = {
   dismiss: document.getElementById("dismiss"),
   help: document.getElementById("help"),
   clearEnded: document.getElementById("clear-ended"),
+  cleanWrap: document.querySelector(".clean-wrap"),
+  cleanMore: document.getElementById("clean-more"),
+  cleanMenu: document.getElementById("clean-menu"),
+  cleanForm: document.getElementById("clean-form"),
+  cleanOlder: document.getElementById("clean-older"),
   sessionBar: document.getElementById("session-bar"),
+  login: document.getElementById("login"),
+  loginToken: document.getElementById("login-token"),
+  loginError: document.getElementById("login-error"),
+  shell: document.getElementById("shell"),
 };
 
 function byCreated(a, b) {
@@ -71,7 +94,15 @@ function sessionGroups() {
   for (const st of ordered()) {
     const k = sessionKey(st);
     if (!map.has(k)) {
-      map.set(k, { id: k, title: sessionLabel(st), count: 0, latest: st.updated_at || st.created_at, running: 0 });
+      map.set(k, {
+        id: k,
+        title: sessionLabel(st),
+        count: 0,
+        latest: st.updated_at || st.created_at,
+        opened: st.created_at,
+        running: 0,
+        machine: st.meta?.machine || "",
+      });
     }
     const g = map.get(k);
     g.count++;
@@ -80,6 +111,10 @@ function sessionGroups() {
     if (new Date(t) > new Date(g.latest)) {
       g.latest = t;
       g.title = sessionLabel(st);
+      g.machine = st.meta?.machine || g.machine;
+    }
+    if (st.created_at && (!g.opened || new Date(st.created_at) < new Date(g.opened))) {
+      g.opened = st.created_at;
     }
   }
   return [...map.values()].sort((a, b) => new Date(b.latest) - new Date(a.latest));
@@ -116,13 +151,23 @@ function renderRail() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "session-chip" + (state.group === g.id ? " active" : "") + (g.running ? " running" : "");
-      btn.title = g.id || "Ungrouped";
+      btn.title = sessionTip(g);
       const label = document.createElement("span");
       label.textContent = g.title;
+      const age = document.createElement("span");
+      age.className = "n";
+      age.textContent = formatAge(g.latest);
       const n = document.createElement("span");
       n.className = "n";
       n.textContent = String(g.count);
-      btn.append(label, n);
+      if (g.machine) {
+        const machine = document.createElement("span");
+        machine.className = "n";
+        machine.textContent = g.machine;
+        btn.append(label, machine, age, n);
+      } else {
+        btn.append(label, age, n);
+      }
       btn.addEventListener("click", () => selectGroup(g.id));
       els.sessionBar.appendChild(btn);
     }
@@ -147,6 +192,7 @@ function renderRail() {
     btn.innerHTML = `<span class="dot"></span>
       <span><div class="name"></div><div class="meta"></div></span>
       <span class="kind"></span>`;
+    btn.title = statusLine(st);
     btn.querySelector(".name").textContent = st.title || st.id;
     btn.querySelector(".meta").textContent = metaLine(st);
     btn.querySelector(".kind").textContent = st.kind || "log";
@@ -166,7 +212,93 @@ function metaLine(st) {
   const bits = [st.status || ""];
   if (st.exit_code != null) bits.push(`exit ${st.exit_code}`);
   if (st.bytes) bits.push(formatBytes(st.bytes));
+  const stamp = formatWhen(st.created_at, false);
+  const age = formatAge(st.created_at);
+  if (stamp) bits.push(stamp);
+  const openedMs = new Date(st.created_at).getTime();
+  const activeMs = new Date(st.updated_at || st.created_at).getTime();
+  if (age && !Number.isNaN(openedMs) && !Number.isNaN(activeMs) && activeMs - openedMs > 60 * 1000) {
+    bits.push(`open ${age}`, `active ${formatAge(st.updated_at)}`);
+  } else if (age) {
+    bits.push(age);
+  }
   return bits.filter(Boolean).join(" · ");
+}
+
+function whenLine(st) {
+  if (!st) return "";
+  const parts = [];
+  const opened = formatWhen(st.created_at, true);
+  if (opened) parts.push(`opened ${opened} (${formatAge(st.created_at)})`);
+  const openedMs = new Date(st.created_at).getTime();
+  const activeMs = new Date(st.updated_at || st.created_at).getTime();
+  if (!Number.isNaN(openedMs) && !Number.isNaN(activeMs) && activeMs - openedMs > 60 * 1000) {
+    parts.push(`active ${formatWhen(st.updated_at, true)} (${formatAge(st.updated_at)})`);
+  }
+  return parts.join(" · ");
+}
+
+function statusLine(st) {
+  const parts = [st.status || ""];
+  if (st.exit_code != null) parts.push(`exit ${st.exit_code}`);
+  if (st.bytes) parts.push(formatBytes(st.bytes));
+  const when = whenLine(st);
+  if (when) parts.push(when);
+  return parts.filter(Boolean).join(" · ");
+}
+
+function sessionTip(g) {
+  const lines = [g.id || "Ungrouped"];
+  if (g.opened) lines.push(`opened ${formatWhen(g.opened, true)} (${formatAge(g.opened)})`);
+  if (g.latest) lines.push(`active ${formatWhen(g.latest, true)} (${formatAge(g.latest)})`);
+  return lines.join("\n");
+}
+
+function formatAge(iso) {
+  const t = new Date(iso).getTime();
+  if (!iso || Number.isNaN(t)) return "";
+  let sec = Math.round((Date.now() - t) / 1000);
+  if (sec < 0) sec = 0;
+  if (sec < 60) return "now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const day = Math.floor(hr / 24);
+  if (day < 14) return `${day}d`;
+  return `${Math.floor(day / 7)}w`;
+}
+
+function formatWhen(iso, withTime) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay && !withTime) {
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  const opts = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+  if (withTime) {
+    opts.hour = "2-digit";
+    opts.minute = "2-digit";
+  }
+  return d.toLocaleString([], opts);
+}
+
+function parseAge(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  const m = /^(\d+)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)$/.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!n) return null;
+  const unit = m[2];
+  const ms = unit.startsWith("s") ? 1000
+    : unit.startsWith("m") ? 60000
+    : unit.startsWith("h") ? 3600000
+    : unit.startsWith("d") ? 86400000
+    : 7 * 86400000;
+  return n * ms;
 }
 
 function formatBytes(n) {
@@ -177,6 +309,12 @@ function formatBytes(n) {
 
 async function select(id) {
   if (!id || !state.streams.has(id)) {
+    const groups = sessionGroups();
+    if (state.group !== null && groups.length && !groups.some((g) => g.id === state.group)) {
+      state.group = groups[0].id;
+      const next = visibleStreams()[0];
+      if (next) return select(next.id);
+    }
     state.selected = null;
     setHash("");
     els.empty.classList.remove("hidden");
@@ -204,12 +342,12 @@ async function renderPane() {
   else if (st.meta?.file) sub.push(st.meta.file);
   else sub.push(st.kind);
   els.subtitle.textContent = sub.join(" · ");
-  els.raw.href = `/api/v1/streams/${st.id}/content`;
+  els.raw.href = streamAPI(st.id, "/content");
   const isLog = st.kind === "log" || st.kind === "diff" || st.kind === "text";
   els.follow.classList.toggle("hidden", !isLog);
   els.searchWrap.classList.toggle("hidden", !isLog);
   els.follow.classList.toggle("on", state.follow);
-  els.status.textContent = metaLine(st);
+  els.status.textContent = statusLine(st);
   hideShare();
   loadShare(st.id);
 
@@ -218,7 +356,7 @@ async function renderPane() {
     return;
   }
   if (st.kind === "url") {
-    const url = st.meta?.url || (await (await fetch(`/api/v1/streams/${st.id}/content`)).text()).trim();
+    const url = st.meta?.url || (await (await fetch(streamAPI(st.id, "/content"))).text()).trim();
     els.view.replaceChildren();
     const iframe = document.createElement("iframe");
     iframe.className = "frame";
@@ -228,11 +366,11 @@ async function renderPane() {
     return;
   }
   if (st.kind === "image") {
-    els.view.innerHTML = `<div class="image-wrap"><img alt="" src="/api/v1/streams/${st.id}/content?seq=${st.seq}"></div>`;
+    els.view.innerHTML = `<div class="image-wrap"><img alt="" src="${streamAPI(st.id, "/content")}?seq=${st.seq}"></div>`;
     return;
   }
   if (st.kind === "html") {
-    const html = await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+    const html = await (await fetch(streamAPI(st.id, "/content"))).text();
     els.view.replaceChildren();
     const iframe = document.createElement("iframe");
     iframe.className = "frame";
@@ -242,7 +380,7 @@ async function renderPane() {
     els.view.appendChild(iframe);
     return;
   }
-  const raw = await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+  const raw = await (await fetch(streamAPI(st.id, "/content"))).text();
   if (st.kind === "markdown") {
     const div = document.createElement("article");
     div.className = "doc";
@@ -266,7 +404,7 @@ async function renderPane() {
 }
 
 async function loadLog(id) {
-  const res = await fetch(`/api/v1/streams/${id}/content`);
+  const res = await fetch(streamAPI(id, "/content"));
   const text = await res.text();
   const fetchedSeq = Number(res.headers.get("X-Seq") || 0);
   const liveSeq = state.seq.get(id) || 0;
@@ -299,7 +437,8 @@ function paintLog() {
   }
   pre.appendChild(frag);
   els.view.replaceChildren(pre);
-  els.status.textContent = `${shown} lines` + (filter ? ` matching “${state.filter}”` : "");
+  const when = whenLine(state.streams.get(state.selected));
+  els.status.textContent = `${shown} lines` + (filter ? ` matching “${state.filter}”` : "") + (when ? ` · ${when}` : "");
   if (state.follow) els.view.scrollTop = els.view.scrollHeight;
 }
 
@@ -723,7 +862,7 @@ function applyEvent(ev) {
   }
   if ((ev.type === "updated" || ev.type === "closed") && ev.stream_id === state.selected) {
     const cur = state.streams.get(state.selected);
-    if (cur) els.status.textContent = metaLine(cur);
+    if (cur) els.status.textContent = statusLine(cur);
     if (cur && (cur.kind === "log" || cur.kind === "diff" || cur.kind === "text")) {
       loadLog(cur.id);
     } else if (cur) {
@@ -749,7 +888,7 @@ function applyEvent(ev) {
 }
 
 function connect() {
-  const es = new EventSource("/api/v1/events");
+  const es = new EventSource(eventsURL());
   es.onopen = () => setConn(true);
   es.onerror = () => {
     setConn(false);
@@ -787,7 +926,8 @@ function showShare(url) {
 }
 
 async function loadShare(id) {
-  const res = await fetch(`/api/v1/streams/${id}/share`);
+  if (shareToken) return;
+  const res = await fetch(streamAPI(id, "/share"));
   if (state.selected !== id) return;
   if (!res.ok) return;
   const data = await res.json();
@@ -795,11 +935,12 @@ async function loadShare(id) {
 }
 
 async function shareSelected() {
+  if (shareToken) return;
   const id = state.selected;
   if (!id || els.share.disabled) return;
   els.share.disabled = true;
   els.share.textContent = "sharing…";
-  const res = await fetch(`/api/v1/streams/${id}/share`, { method: "POST" });
+  const res = await fetch(streamAPI(id, "/share"), { method: "POST" });
   if (state.selected !== id) return;
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -826,22 +967,88 @@ els.copy.addEventListener("click", async () => {
   if (!st) return;
   const text = st.kind === "log" || st.kind === "diff" || st.kind === "text"
     ? state.logText
-    : await (await fetch(`/api/v1/streams/${st.id}/content`)).text();
+    : await (await fetch(streamAPI(st.id, "/content"))).text();
   await navigator.clipboard.writeText(text);
   els.copy.textContent = "copied";
   setTimeout(() => { els.copy.textContent = "copy"; }, 800);
 });
 async function dismissSelected() {
+  if (shareToken) return;
   const id = state.selected;
   if (!id) return;
   await fetch(`/api/v1/streams/${id}`, { method: "DELETE" });
 }
 els.dismiss.addEventListener("click", () => { dismissSelected(); });
 els.clearEnded.addEventListener("click", async () => {
+  closeCleanMenu();
   for (const st of visibleStreams()) {
     if (st.status === "running") continue;
     await fetch(`/api/v1/streams/${st.id}`, { method: "DELETE" });
   }
+});
+
+function closeCleanMenu() {
+  els.cleanMenu.classList.add("hidden");
+  els.cleanMore.setAttribute("aria-expanded", "false");
+}
+
+function toggleCleanMenu() {
+  const willOpen = els.cleanMenu.classList.contains("hidden");
+  els.cleanMenu.classList.toggle("hidden", !willOpen);
+  els.cleanMore.setAttribute("aria-expanded", willOpen ? "true" : "false");
+}
+
+async function cleanOlder(spec) {
+  const ms = parseAge(spec);
+  if (ms == null) {
+    els.cleanOlder.setCustomValidity("use 1d, 12h, 30m, or 1w");
+    els.cleanOlder.reportValidity();
+    return;
+  }
+  els.cleanOlder.setCustomValidity("");
+  const cutoff = Date.now() - ms;
+  const victims = ordered().filter((st) => {
+    const t = new Date(st.updated_at || st.created_at).getTime();
+    return !Number.isNaN(t) && t < cutoff;
+  });
+  closeCleanMenu();
+  if (victims.length === 0) {
+    const prev = els.cleanMore.textContent;
+    els.cleanMore.textContent = "0";
+    setTimeout(() => { els.cleanMore.textContent = prev; }, 800);
+    return;
+  }
+  const running = victims.filter((st) => st.status === "running").length;
+  let msg = `Remove ${victims.length} stream${victims.length === 1 ? "" : "s"} idle longer than ${spec}?`;
+  if (running === 1) msg += "\n1 of them still says running.";
+  else if (running) msg += `\n${running} of them still say running.`;
+  if (!window.confirm(msg)) return;
+  const res = await fetch("/api/v1/clean", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ older_than: spec }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    els.status.textContent = data.error || "clean failed";
+  }
+}
+
+els.cleanMore.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleCleanMenu();
+});
+els.cleanMenu.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-older]");
+  if (!btn) return;
+  cleanOlder(btn.dataset.older);
+});
+els.cleanForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  cleanOlder(els.cleanOlder.value);
+});
+document.addEventListener("click", (e) => {
+  if (!els.cleanWrap.contains(e.target)) closeCleanMenu();
 });
 els.view.addEventListener("scroll", () => {
   const nearBottom = els.view.scrollHeight - els.view.scrollTop - els.view.clientHeight < 40;
@@ -850,6 +1057,7 @@ els.view.addEventListener("scroll", () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeCleanMenu();
   if (e.key === "?" && !inField(e)) { e.preventDefault(); els.help.showModal(); }
   if (e.key === "/" && !inField(e) && !els.searchWrap.classList.contains("hidden")) {
     e.preventDefault();
@@ -881,4 +1089,58 @@ function inField(e) {
   return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
 }
 
-connect();
+if (shareToken) document.body.classList.add("shared");
+
+async function boot() {
+  if (shareToken) {
+    connect();
+    return;
+  }
+  let res;
+  try {
+    res = await fetch("/api/v1/streams");
+  } catch {
+    connect();
+    return;
+  }
+  if (res.status === 401 && els.login) {
+    els.login.classList.remove("hidden");
+    if (els.shell) els.shell.classList.add("hidden");
+    return;
+  }
+  connect();
+}
+
+if (els.login) {
+  els.login.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const token = els.loginToken ? els.loginToken.value : "";
+    const res = await fetch("/api/v1/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    if (!res.ok) {
+      if (els.loginError) els.loginError.textContent = "That token was refused.";
+      return;
+    }
+    els.login.classList.add("hidden");
+    if (els.shell) els.shell.classList.remove("hidden");
+    connect();
+  });
+}
+
+boot();
+setInterval(() => {
+  renderRail();
+  const cur = state.streams.get(state.selected);
+  if (!cur || els.pane.classList.contains("hidden")) return;
+  const isLog = cur.kind === "log" || cur.kind === "diff" || cur.kind === "text";
+  if (!isLog) {
+    els.status.textContent = statusLine(cur);
+    return;
+  }
+  const when = whenLine(cur);
+  const base = els.status.textContent.split(" · opened ")[0];
+  els.status.textContent = when ? `${base} · ${when}` : base;
+}, 30000);

@@ -16,7 +16,7 @@ argument-hint: "[run|show|open] [args]"
 
 # agent-stage
 
-Local companion app. Agents write to it with the `stage` CLI; the human watches `http://127.0.0.1:9847`.
+Local companion app. Agents write to it with the `stage` CLI. The human opens the stream URL `stage` prints on stderr.
 
 Stdout of wrapped commands is still teed to the terminal — you can read errors. The browser is for the human.
 
@@ -30,7 +30,7 @@ If missing, say so and point at `~/Projects/agent-stage` (`make install`). Do no
 
 `stage run`, `stage log`, and `stage show` start the daemon themselves. They pick up `GROK_SESSION_ID` / `CLAUDE_SESSION_ID` automatically so each agent session gets its own tab group in the UI.
 
-Do **not** run `xdg-open`, `open`, or `stage serve --open` if a stage tab is already up — the existing tab is reused and switched to the new stream. Print the URL from stderr; only use `--open` when `stage status` is down **and** the user asked to watch.
+Do **not** run `xdg-open`, `open`, or `stage serve --open` if a stage tab is already up — the existing tab is reused and switched to the new stream. Print the URL from stderr as written. When Tailscale is up it looks like `http://<host>.ts.net:9847/#g=…&s=…` and opens from your other computers. Only use `--open` when `stage status` is down **and** the user asked to watch. Commands on this machine still talk to `127.0.0.1:9847`. Leave `AGENT_STAGE_URL` unset.
 
 ## Wrap long / background commands
 

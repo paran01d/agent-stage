@@ -6,7 +6,7 @@ argument-hint: "[run|show|open|demo] [args]"
 
 # /stage
 
-The `stage` CLI is a local browser companion at `http://127.0.0.1:9847`.
+The `stage` CLI is a local browser companion. Print the URL `stage` writes to stderr. When Tailscale is up that URL is `http://<host>.ts.net:9847/#g=…&s=…`.
 
 ## Arguments
 
