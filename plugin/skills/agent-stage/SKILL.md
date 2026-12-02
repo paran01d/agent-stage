@@ -30,7 +30,7 @@ If missing, say so and point at `~/Projects/agent-stage` (`make install`). Do no
 
 `stage run`, `stage log`, and `stage show` start the daemon themselves. They pick up `GROK_SESSION_ID` / `CLAUDE_SESSION_ID` automatically so each agent session gets its own tab group in the UI.
 
-Do **not** run `xdg-open`, `open`, or `stage serve --open` if a stage tab is already up — the existing tab is reused and switched to the new stream. Print the URL from stderr as written. When Tailscale is up it looks like `http://<host>.ts.net:9847/#g=…&s=…` and opens from your other computers. Only use `--open` when `stage status` is down **and** the user asked to watch. Commands on this machine still talk to `127.0.0.1:9847`. Leave `AGENT_STAGE_URL` unset.
+Do **not** run `xdg-open`, `open`, or `stage serve --open` if a stage tab is already up — the existing tab is reused and switched to the new stream. Print the URL from stderr as written. When Tailscale is up it is a tailnet address (`http://100.x.x.x:9847/#g=…&s=…`, or `http://<host>.ts.net:9847/#g=…&s=…` when MagicDNS resolves) and opens from your other computers. Only use `--open` when `stage status` is down **and** the user asked to watch. Commands on this machine still talk to `127.0.0.1:9847`. Leave `AGENT_STAGE_URL` unset.
 
 ## Wrap long / background commands
 

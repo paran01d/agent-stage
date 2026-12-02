@@ -15,6 +15,16 @@ func TestParseTailscaleStatus(t *testing.T) {
 	}
 }
 
+func TestAdvertiseHostUsesIPWhenNameDoesNotResolve(t *testing.T) {
+	ts := TailscaleEndpoint{IP: "100.100.227.94", DNSName: "grave.tail04eb3.ts.net"}
+	if got := ts.AdvertiseHost(false); got != "100.100.227.94" {
+		t.Fatalf("got %s", got)
+	}
+	if got := ts.AdvertiseHost(true); got != "grave.tail04eb3.ts.net" {
+		t.Fatalf("got %s", got)
+	}
+}
+
 func TestParseTailscaleStatusOffline(t *testing.T) {
 	got := parseTailscaleStatus([]byte(`{"Self":{"Online":false,"TailscaleIPs":["100.1.2.3"]}}`))
 	if got.IP != "" {

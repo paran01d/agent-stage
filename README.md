@@ -57,7 +57,7 @@ stage serve --open
 stage run --title "tests" -- go test ./...
 ```
 
-On this machine the UI is `http://127.0.0.1:9847`. `stage` prints each stream's deep link on stderr. When Tailscale is up that link uses the tailnet name (`http://<magicdns>:9847/#g=…&s=…`) so another of your computers can open it. `--open` still uses localhost on this machine.
+On this machine the UI is `http://127.0.0.1:9847`. `stage` prints each stream's deep link on stderr. When Tailscale is up that link uses the tailnet IP (`http://100.x.x.x:9847/#g=…&s=…`), or the MagicDNS name when that name resolves, so another of your computers can open it. `--open` still uses localhost on this machine.
 
 Each stream row shows when it opened and how long it has been open. A session chip shows how long since that session last updated. **clean** removes finished streams in the current session. The ▾ next to it removes every stream whose last update is older than 1 hour, 1 day, 7 days, or a duration you type (`12h`, `30m`, `1w`, `1 day`). That includes a stream marked running when its last output is older than the cutoff.
 
@@ -114,7 +114,7 @@ The plugin also starts the daemon on session start (`stage url`) without opening
 
 ## HTTP API
 
-The daemon listens on `127.0.0.1:9847` (override with `AGENT_STAGE_PORT` / `AGENT_STAGE_BIND`). When Tailscale is running it also listens on this machine's tailnet address, so another of your computers can open `http://<magicdns>:9847`. `AGENT_STAGE_TAILSCALE=0` keeps it on localhost only. The tailnet listener has the same open access as localhost.
+The daemon listens on `127.0.0.1:9847` (override with `AGENT_STAGE_PORT` / `AGENT_STAGE_BIND`). When Tailscale is running it also listens on this machine's tailnet address, so another of your computers can open `http://<tailscale-ip>:9847`. The printed link uses the MagicDNS name only when that name resolves. `AGENT_STAGE_TAILSCALE=0` keeps it on localhost only. The tailnet listener has the same open access as localhost.
 
 - `GET /api/v1/health`
 - `GET|POST /api/v1/streams`

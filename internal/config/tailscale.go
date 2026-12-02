@@ -74,3 +74,17 @@ func parseTailscaleStatus(raw []byte) TailscaleEndpoint {
 	}
 	return TailscaleEndpoint{IP: ip, DNSName: name}
 }
+
+// AdvertiseHost is the host a browser on another computer can open.
+// The MagicDNS name is used only when it actually resolves. Tailscale
+// status still reports a DNSName when MagicDNS is disabled tailnet-wide,
+// and that name does not resolve.
+func (ts TailscaleEndpoint) AdvertiseHost(nameResolves bool) string {
+	if ts.IP == "" {
+		return ""
+	}
+	if nameResolves && ts.DNSName != "" {
+		return ts.DNSName
+	}
+	return ts.IP
+}

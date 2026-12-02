@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -120,12 +121,19 @@ func cmdServe(ctx context.Context, args []string) int {
 }
 
 func tailscaleURL(ts config.TailscaleEndpoint) string {
-	if ts.IP == "" {
+	host := ts.AdvertiseHost(dnsNameResolves(ts.DNSName))
+	if host == "" {
 		return ""
 	}
-	host := ts.IP
-	if ts.DNSName != "" {
-		host = ts.DNSName
-	}
 	return "http://" + host + ":" + config.Port()
+}
+
+func dnsNameResolves(name string) bool {
+	if name == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, name)
+	return err == nil && len(addrs) > 0
 }
