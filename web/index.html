@@ -49,6 +49,7 @@
         <nav id="stream-list" class="stream-list"></nav>
         <p id="rail-empty" class="empty-rail">Waiting for an agent to push a log, preview, or file.</p>
       </aside>
+      <div id="split" class="split" role="separator" aria-orientation="vertical" aria-label="Resize the pane" title="Drag to resize the pane. Double-click to reset." tabindex="0" aria-valuemin="180" aria-valuenow="320"></div>
       <main class="stage">
         <div id="empty" class="empty">
           <h1>Nothing on stage yet.</h1>
@@ -79,7 +80,10 @@ stage show --kind url --url http://localhost:3000</pre>
             <input id="share-url" type="text" readonly spellcheck="false" aria-label="Share link">
             <button id="share-copy" class="ghost" type="button">copy link</button>
           </div>
-          <div id="view" class="view"></div>
+          <div class="view-wrap">
+            <div id="view" class="view"></div>
+            <button id="to-bottom" class="to-bottom hidden" type="button" aria-label="Scroll to the bottom" title="Scroll to the bottom">↓ bottom</button>
+          </div>
           <footer class="pane-foot">
             <span id="status-line"></span>
             <span id="hint" class="quiet">j/k select · / filter · f follow · s share · x remove · ? help</span>

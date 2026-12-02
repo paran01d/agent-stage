@@ -32,6 +32,7 @@ const els = {
   title: document.getElementById("title"),
   subtitle: document.getElementById("subtitle"),
   view: document.getElementById("view"),
+  toBottom: document.getElementById("to-bottom"),
   status: document.getElementById("status-line"),
   follow: document.getElementById("follow"),
   search: document.getElementById("search"),
@@ -55,7 +56,51 @@ const els = {
   loginToken: document.getElementById("login-token"),
   loginError: document.getElementById("login-error"),
   shell: document.getElementById("shell"),
+  split: document.getElementById("split"),
 };
+
+// A share failure sits in the footer. Log updates must not wipe it.
+let pinnedStatus = "";
+// Ignore scroll events caused by replacing or jumping the view.
+let suspendFollow = false;
+
+function writeStatus(text) {
+  if (pinnedStatus) return;
+  els.status.textContent = text;
+}
+
+function pinStatus(text) {
+  pinnedStatus = text;
+  els.status.textContent = text;
+}
+
+function clearPinnedStatus() {
+  pinnedStatus = "";
+}
+
+async function copyText(text) {
+  if (!text) return false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* denied, or the click gesture expired */ }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.left = "0";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  area.remove();
+  return ok;
+}
 
 function byCreated(a, b) {
   return new Date(b.created_at) - new Date(a.created_at);
@@ -308,6 +353,7 @@ function formatBytes(n) {
 }
 
 async function select(id) {
+  if (id !== state.selected) clearPinnedStatus();
   if (!id || !state.streams.has(id)) {
     const groups = sessionGroups();
     if (state.group !== null && groups.length && !groups.some((g) => g.id === state.group)) {
@@ -332,9 +378,70 @@ async function select(id) {
   await renderPane();
 }
 
+function logKind(kind) {
+  return kind === "log" || kind === "diff" || kind === "text";
+}
+
+function scrollTarget() {
+  const frame = els.view.querySelector("iframe");
+  if (frame) {
+    try {
+      const doc = frame.contentDocument;
+      const el = doc && (doc.scrollingElement || doc.documentElement);
+      if (el) return el;
+    } catch { /* cross-origin preview */ }
+  }
+  return els.view;
+}
+
+function fromBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight;
+}
+
+function syncToBottom() {
+  if (!els.toBottom) return;
+  const el = scrollTarget();
+  const overflow = el.scrollHeight - el.clientHeight > 40;
+  els.toBottom.classList.toggle("hidden", !(overflow && fromBottom(el) > 40));
+}
+
+function scrollToBottom() {
+  const el = scrollTarget();
+  suspendFollow = true;
+  el.scrollTop = el.scrollHeight;
+  suspendFollow = false;
+  const st = state.streams.get(state.selected);
+  if (st && logKind(st.kind)) {
+    state.follow = true;
+    els.follow.classList.toggle("on", true);
+  }
+  syncToBottom();
+}
+
+function watchInnerScroll() {
+  const frame = els.view.querySelector("iframe");
+  if (!frame || frame.dataset.bottomWatch === "1") return;
+  frame.dataset.bottomWatch = "1";
+  const arm = () => {
+    try {
+      const el = scrollTarget();
+      if (el !== els.view && el.dataset.bottomWatch !== "1") {
+        el.dataset.bottomWatch = "1";
+        el.addEventListener("scroll", syncToBottom, { passive: true });
+      }
+    } catch { /* cross-origin preview */ }
+    syncToBottom();
+  };
+  frame.addEventListener("load", arm);
+  arm();
+}
+
 async function renderPane() {
   const st = state.streams.get(state.selected);
-  if (!st) return;
+  if (!st) {
+    syncToBottom();
+    return;
+  }
   els.title.textContent = st.title || st.id;
   const sub = [];
   if (st.meta?.cmd) sub.push(st.meta.cmd);
@@ -343,64 +450,69 @@ async function renderPane() {
   else sub.push(st.kind);
   els.subtitle.textContent = sub.join(" · ");
   els.raw.href = streamAPI(st.id, "/content");
-  const isLog = st.kind === "log" || st.kind === "diff" || st.kind === "text";
+  const isLog = logKind(st.kind);
   els.follow.classList.toggle("hidden", !isLog);
   els.searchWrap.classList.toggle("hidden", !isLog);
   els.follow.classList.toggle("on", state.follow);
-  els.status.textContent = statusLine(st);
+  writeStatus(statusLine(st));
   hideShare();
   loadShare(st.id);
 
-  if (isLog) {
-    await loadLog(st.id);
-    return;
-  }
-  if (st.kind === "url") {
-    const url = st.meta?.url || (await (await fetch(streamAPI(st.id, "/content"))).text()).trim();
-    els.view.replaceChildren();
-    const iframe = document.createElement("iframe");
-    iframe.className = "frame";
-    iframe.src = url;
-    iframe.title = st.title;
-    els.view.appendChild(iframe);
-    return;
-  }
-  if (st.kind === "image") {
-    els.view.innerHTML = `<div class="image-wrap"><img alt="" src="${streamAPI(st.id, "/content")}?seq=${st.seq}"></div>`;
-    return;
-  }
-  if (st.kind === "html") {
-    const html = await (await fetch(streamAPI(st.id, "/content"))).text();
-    els.view.replaceChildren();
-    const iframe = document.createElement("iframe");
-    iframe.className = "frame";
-    iframe.sandbox = "allow-scripts allow-forms";
-    iframe.srcdoc = html;
-    iframe.title = st.title;
-    els.view.appendChild(iframe);
-    return;
-  }
-  const raw = await (await fetch(streamAPI(st.id, "/content"))).text();
-  if (st.kind === "markdown") {
-    const div = document.createElement("article");
-    div.className = "doc";
-    div.innerHTML = renderMarkdown(raw);
-    els.view.replaceChildren(div);
-    await paintMermaid(div);
-    return;
-  }
-  const pre = document.createElement("pre");
-  pre.className = "json";
-  if (st.kind === "json") {
-    try {
-      pre.textContent = JSON.stringify(JSON.parse(raw), null, 2);
-    } catch {
+  try {
+    if (isLog) {
+      await loadLog(st.id);
+      return;
+    }
+    if (st.kind === "url") {
+      const url = st.meta?.url || (await (await fetch(streamAPI(st.id, "/content"))).text()).trim();
+      els.view.replaceChildren();
+      const iframe = document.createElement("iframe");
+      iframe.className = "frame";
+      iframe.src = url;
+      iframe.title = st.title;
+      els.view.appendChild(iframe);
+      return;
+    }
+    if (st.kind === "image") {
+      els.view.innerHTML = `<div class="image-wrap"><img alt="" src="${streamAPI(st.id, "/content")}?seq=${st.seq}"></div>`;
+      return;
+    }
+    if (st.kind === "html") {
+      const html = await (await fetch(streamAPI(st.id, "/content"))).text();
+      els.view.replaceChildren();
+      const iframe = document.createElement("iframe");
+      iframe.className = "frame";
+      iframe.sandbox = "allow-scripts allow-forms";
+      iframe.srcdoc = html;
+      iframe.title = st.title;
+      els.view.appendChild(iframe);
+      return;
+    }
+    const raw = await (await fetch(streamAPI(st.id, "/content"))).text();
+    if (st.kind === "markdown") {
+      const div = document.createElement("article");
+      div.className = "doc";
+      div.innerHTML = renderMarkdown(raw);
+      els.view.replaceChildren(div);
+      await paintMermaid(div);
+      return;
+    }
+    const pre = document.createElement("pre");
+    pre.className = "json";
+    if (st.kind === "json") {
+      try {
+        pre.textContent = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        pre.textContent = raw;
+      }
+    } else {
       pre.textContent = raw;
     }
-  } else {
-    pre.textContent = raw;
+    els.view.replaceChildren(pre);
+  } finally {
+    watchInnerScroll();
+    syncToBottom();
   }
-  els.view.replaceChildren(pre);
 }
 
 async function loadLog(id) {
@@ -436,10 +548,15 @@ function paintLog() {
     shown++;
   }
   pre.appendChild(frag);
+  const keepTop = state.follow ? 0 : els.view.scrollTop;
+  suspendFollow = true;
   els.view.replaceChildren(pre);
   const when = whenLine(state.streams.get(state.selected));
-  els.status.textContent = `${shown} lines` + (filter ? ` matching “${state.filter}”` : "") + (when ? ` · ${when}` : "");
+  writeStatus(`${shown} lines` + (filter ? ` matching “${state.filter}”` : "") + (when ? ` · ${when}` : ""));
   if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+  else els.view.scrollTop = keepTop;
+  suspendFollow = false;
+  syncToBottom();
 }
 
 function consumeEsc(s, i) {
@@ -862,7 +979,7 @@ function applyEvent(ev) {
   }
   if ((ev.type === "updated" || ev.type === "closed") && ev.stream_id === state.selected) {
     const cur = state.streams.get(state.selected);
-    if (cur) els.status.textContent = statusLine(cur);
+    if (cur) writeStatus(statusLine(cur));
     if (cur && (cur.kind === "log" || cur.kind === "diff" || cur.kind === "text")) {
       loadLog(cur.id);
     } else if (cur) {
@@ -901,10 +1018,15 @@ function connect() {
 }
 
 els.follow.addEventListener("click", () => {
-  state.follow = !state.follow;
-  els.follow.classList.toggle("on", state.follow);
-  if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+  if (state.follow) {
+    state.follow = false;
+    els.follow.classList.toggle("on", false);
+    syncToBottom();
+    return;
+  }
+  scrollToBottom();
 });
+els.toBottom.addEventListener("click", () => { scrollToBottom(); });
 els.search.addEventListener("input", () => {
   state.filter = els.search.value;
   paintLog();
@@ -944,23 +1066,31 @@ async function shareSelected() {
   if (state.selected !== id) return;
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    els.status.textContent = data.error || "share failed";
+    pinStatus(data.error || "share failed");
     els.share.disabled = false;
     els.share.textContent = "share";
     return;
   }
   const data = await res.json();
+  clearPinnedStatus();
   showShare(data.url);
-  els.shareURL.focus();
-  els.shareURL.select();
+  const copied = await copyText(data.url);
+  if (copied) {
+    els.shareCopy.textContent = "copied";
+    setTimeout(() => { els.shareCopy.textContent = "copy link"; }, 1200);
+  } else {
+    pinStatus("link is in the bar — copy it from there");
+    els.shareURL.focus();
+    els.shareURL.select();
+  }
 }
 
 els.share.addEventListener("click", () => { shareSelected(); });
 els.shareCopy.addEventListener("click", async () => {
   if (!els.shareURL.value) return;
-  await navigator.clipboard.writeText(els.shareURL.value);
-  els.shareCopy.textContent = "copied";
-  setTimeout(() => { els.shareCopy.textContent = "copy link"; }, 800);
+  const copied = await copyText(els.shareURL.value);
+  els.shareCopy.textContent = copied ? "copied" : "copy failed";
+  setTimeout(() => { els.shareCopy.textContent = "copy link"; }, 1200);
 });
 els.copy.addEventListener("click", async () => {
   const st = state.streams.get(state.selected);
@@ -968,9 +1098,9 @@ els.copy.addEventListener("click", async () => {
   const text = st.kind === "log" || st.kind === "diff" || st.kind === "text"
     ? state.logText
     : await (await fetch(streamAPI(st.id, "/content"))).text();
-  await navigator.clipboard.writeText(text);
-  els.copy.textContent = "copied";
-  setTimeout(() => { els.copy.textContent = "copy"; }, 800);
+  const copied = await copyText(text);
+  els.copy.textContent = copied ? "copied" : "copy failed";
+  setTimeout(() => { els.copy.textContent = "copy"; }, 1200);
 });
 async function dismissSelected() {
   if (shareToken) return;
@@ -1030,7 +1160,7 @@ async function cleanOlder(spec) {
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    els.status.textContent = data.error || "clean failed";
+    pinStatus(data.error || "clean failed");
   }
 }
 
@@ -1051,10 +1181,100 @@ document.addEventListener("click", (e) => {
   if (!els.cleanWrap.contains(e.target)) closeCleanMenu();
 });
 els.view.addEventListener("scroll", () => {
-  const nearBottom = els.view.scrollHeight - els.view.scrollTop - els.view.clientHeight < 40;
-  if (!nearBottom) state.follow = false;
+  if (!suspendFollow && fromBottom(els.view) > 40) state.follow = false;
   els.follow.classList.toggle("on", state.follow);
+  syncToBottom();
 });
+els.view.addEventListener("load", (e) => {
+  if (e.target && e.target.tagName === "IMG") syncToBottom();
+}, true);
+if (window.ResizeObserver) new ResizeObserver(() => syncToBottom()).observe(els.view);
+window.addEventListener("resize", () => {
+  syncToBottom();
+  restoreRail();
+});
+
+const RAIL_KEY = "stage-rail";
+const RAIL_DEFAULT = 320;
+const RAIL_MIN = 180;
+const PANE_MIN = 280;
+
+function railMax() {
+  const total = els.shell ? els.shell.clientWidth : 0;
+  if (total < RAIL_MIN + PANE_MIN) return Math.max(120, total - 160);
+  return total - PANE_MIN;
+}
+
+function clampRail(px) {
+  const max = railMax();
+  return Math.round(Math.min(max, Math.max(Math.min(RAIL_MIN, max), px)));
+}
+
+function applyRail(px, save) {
+  if (!els.shell || els.shell.clientWidth < 160) return;
+  const width = clampRail(px);
+  document.documentElement.style.setProperty("--rail", width + "px");
+  if (els.split) {
+    els.split.setAttribute("aria-valuenow", String(width));
+    els.split.setAttribute("aria-valuemax", String(Math.round(railMax())));
+  }
+  if (!save) return;
+  try { localStorage.setItem(RAIL_KEY, String(width)); } catch { /* private mode */ }
+}
+
+function savedRail() {
+  try {
+    const n = Number(localStorage.getItem(RAIL_KEY));
+    if (Number.isFinite(n) && n > 0) return n;
+  } catch { /* private mode */ }
+  return RAIL_DEFAULT;
+}
+
+function restoreRail() {
+  applyRail(savedRail(), false);
+}
+
+function railWidth() {
+  const rail = document.querySelector(".rail");
+  return rail ? rail.getBoundingClientRect().width : RAIL_DEFAULT;
+}
+
+if (els.split) {
+  let drag = null;
+  const endDrag = () => {
+    drag = null;
+    document.body.classList.remove("resizing");
+    els.split.classList.remove("dragging");
+  };
+  els.split.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    drag = { pointer: e.pointerId, x: e.clientX, width: railWidth() };
+    els.split.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    els.split.classList.add("dragging");
+  });
+  els.split.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    applyRail(drag.width + (e.clientX - drag.x), false);
+  });
+  els.split.addEventListener("pointerup", (e) => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    applyRail(drag.width + (e.clientX - drag.x), true);
+    endDrag();
+  });
+  els.split.addEventListener("pointercancel", endDrag);
+  els.split.addEventListener("dblclick", () => applyRail(RAIL_DEFAULT, true));
+  els.split.addEventListener("keydown", (e) => {
+    const widerPane = e.key === "ArrowLeft" || e.key === "ArrowUp";
+    const narrowerPane = e.key === "ArrowRight" || e.key === "ArrowDown";
+    if (!widerPane && !narrowerPane) return;
+    e.preventDefault();
+    const step = e.shiftKey ? 64 : 24;
+    applyRail(railWidth() + (narrowerPane ? step : -step), true);
+  });
+  restoreRail();
+}
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeCleanMenu();
@@ -1068,9 +1288,11 @@ document.addEventListener("keydown", (e) => {
     shareSelected();
   }
   if (e.key === "f" && !inField(e)) {
-    state.follow = !state.follow;
-    els.follow.classList.toggle("on", state.follow);
-    if (state.follow) els.view.scrollTop = els.view.scrollHeight;
+    if (state.follow) {
+      state.follow = false;
+      els.follow.classList.toggle("on", false);
+      syncToBottom();
+    } else scrollToBottom();
   }
   if (e.key === "x" && !inField(e)) {
     e.preventDefault();
@@ -1137,10 +1359,10 @@ setInterval(() => {
   if (!cur || els.pane.classList.contains("hidden")) return;
   const isLog = cur.kind === "log" || cur.kind === "diff" || cur.kind === "text";
   if (!isLog) {
-    els.status.textContent = statusLine(cur);
+    writeStatus(statusLine(cur));
     return;
   }
   const when = whenLine(cur);
   const base = els.status.textContent.split(" · opened ")[0];
-  els.status.textContent = when ? `${base} · ${when}` : base;
+  writeStatus(when ? `${base} · ${when}` : base);
 }, 30000);
