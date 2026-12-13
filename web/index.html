@@ -29,7 +29,10 @@
     <div class="shell" id="shell">
       <aside class="rail">
         <div class="rail-head">
-          <span>Streams</span>
+          <div class="rail-switch">
+            <button id="show-live" class="rail-tab on" type="button">Streams</button>
+            <button id="show-saved" class="rail-tab" type="button">Saved</button>
+          </div>
           <div class="clean-wrap">
             <button id="clear-ended" class="ghost" type="button" title="Remove finished streams in this session">clean</button>
             <button id="clean-more" class="ghost clean-more" type="button" aria-expanded="false" aria-haspopup="menu" aria-label="Clean streams idle longer than a chosen time" title="Remove streams idle longer than a chosen time, in every session">▾</button>
@@ -52,11 +55,17 @@
       <div id="split" class="split" role="separator" aria-orientation="vertical" aria-label="Resize the pane" title="Drag to resize the pane. Double-click to reset." tabindex="0" aria-valuemin="180" aria-valuenow="320"></div>
       <main class="stage">
         <div id="empty" class="empty">
-          <h1>Nothing on stage yet.</h1>
-          <p>Point a coding agent at this window. Long commands and browser-shaped output land here instead of flooding the terminal.</p>
-          <pre>stage run --title "tests" -- go test ./...
+          <div id="empty-live">
+            <h1>Nothing on stage yet.</h1>
+            <p>Point a coding agent at this window. Long commands and browser-shaped output land here instead of flooding the terminal.</p>
+            <pre>stage run --title "tests" -- go test ./...
 stage show --kind markdown --file notes.md
 stage show --kind url --url http://localhost:3000</pre>
+          </div>
+          <div id="empty-saved" class="hidden">
+            <h1>Nothing saved yet.</h1>
+            <p id="empty-saved-text">Open a stream and press save. The copy stays in Google Drive after clean.</p>
+          </div>
         </div>
         <section id="pane" class="pane hidden">
           <header class="pane-head">
@@ -69,8 +78,10 @@ stage show --kind url --url http://localhost:3000</pre>
                 <input id="search" type="search" placeholder="filter log" autocomplete="off">
               </label>
               <button id="follow" class="ghost hidden" type="button">follow</button>
+              <button id="save" class="ghost" type="button">save</button>
               <button id="share" class="ghost" type="button">share</button>
               <button id="copy" class="ghost" type="button">copy</button>
+              <a id="drive" class="ghost hidden" href="#" target="_blank" rel="noreferrer">drive</a>
               <a id="raw" class="ghost" href="#" target="_blank" rel="noreferrer">raw</a>
               <button id="dismiss" class="ghost" type="button" title="Remove this stream">remove</button>
             </div>
@@ -86,7 +97,7 @@ stage show --kind url --url http://localhost:3000</pre>
           </div>
           <footer class="pane-foot">
             <span id="status-line"></span>
-            <span id="hint" class="quiet">j/k select · / filter · f follow · s share · x remove · ? help</span>
+            <span id="hint" class="quiet">j/k select · / filter · f follow · a save · s share · x remove · ? help</span>
           </footer>
         </section>
       </main>
@@ -98,6 +109,7 @@ stage show --kind url --url http://localhost:3000</pre>
       <li><kbd>j</kbd> / <kbd>k</kbd> next / previous stream</li>
       <li><kbd>/</kbd> filter the open log</li>
       <li><kbd>f</kbd> toggle follow</li>
+      <li><kbd>a</kbd> save this stream to Google Drive</li>
       <li><kbd>s</kbd> share this stream</li>
       <li><kbd>x</kbd> remove this stream</li>
       <li><kbd>?</kbd> this help</li>

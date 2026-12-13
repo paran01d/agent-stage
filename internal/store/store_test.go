@@ -1,6 +1,10 @@
 package store
 
 import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -269,7 +273,65 @@ func TestParseKind(t *testing.T) {
 	if err != nil || k != KindMarkdown {
 		t.Fatalf("got %q %v", k, err)
 	}
+	for _, raw := range []string{"audio", "video", "image"} {
+		k, err = ParseKind(raw)
+		if err != nil || !k.Media() {
+			t.Fatalf("%s: %q %v", raw, k, err)
+		}
+	}
 	if _, err := ParseKind("nope"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestMediaLimitAboveTextLimit(t *testing.T) {
+	s := New()
+	s.maxBytes = 16
+	s.maxMedia = 64
+	img, err := s.Create(CreateRequest{Title: "pic", Kind: KindImage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte{1}, 32)
+	if _, err := s.SetContent(img.ID, data, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	logSt, err := s.Create(CreateRequest{Title: "log", Kind: KindLog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetContent(logSt.ID, data, "text/plain"); err == nil {
+		t.Fatal("expected text limit")
+	}
+	if _, err := s.SetContent(img.ID, bytes.Repeat([]byte{1}, 65), "image/png"); err == nil {
+		t.Fatal("expected media limit")
+	}
+}
+
+func TestReadStreamDirKeepsMediaWhole(t *testing.T) {
+	dir := t.TempDir()
+	body := bytes.Repeat([]byte{9}, 30)
+	write := func(kind Kind) {
+		t.Helper()
+		meta, err := json.Marshal(Stream{ID: "s_media", Kind: kind, Title: "pic"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), meta, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "body"), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(KindImage)
+	rec, ok := readStreamDir(dir, 10, 64)
+	if !ok || !bytes.Equal(rec.buf, body) || rec.meta.Truncated {
+		t.Fatalf("media buf=%d truncated=%v", len(rec.buf), rec.meta.Truncated)
+	}
+	write(KindLog)
+	rec, ok = readStreamDir(dir, 10, 64)
+	if !ok || len(rec.buf) > 10 || !rec.meta.Truncated {
+		t.Fatalf("log buf=%d truncated=%v", len(rec.buf), rec.meta.Truncated)
 	}
 }

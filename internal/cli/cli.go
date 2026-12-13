@@ -27,11 +27,13 @@ Usage:
   stage close <id>
   stage clean --older 1d [--finished] [--session ID]
   stage share [--stop] [--open] <id>
+  stage save  [<id>]
+  stage files login|status|logout
   stage cloud login --url URL --token TOKEN
   stage cloud status|logout|url
   stage demo  [--open]
 
-Kinds: log, markdown, html, json, image, url, text, diff
+Kinds: log, markdown, html, json, image, audio, video, url, text, diff
 
 Background commands:
   stage run --title "okteto up" -- okteto up account
@@ -46,6 +48,9 @@ Show something better in a browser:
 Share one stream. The link is on the cloud board; run stage cloud login first:
   stage share s_abc123
 
+Save one stream into the linked Google Drive folder. Run stage files login first:
+  stage save s_abc123
+
 Remove streams idle longer than a duration (1d, 12h, 30m, 1w, "1 day").
 A stream that is still running but silent is included. A live stream is kept.
   stage clean --older 1d
@@ -57,6 +62,8 @@ Environment:
   AGENT_STAGE_TAILSCALE  set 0 to stay on localhost only
   AGENT_STAGE_URL    override daemon URL (tests / remote)
   AGENT_STAGE_HOME   default ~/.agent-stage (streams persist here)
+  STAGE_GOOGLE_CLIENT_ID      Desktop OAuth client for stage files login
+  STAGE_GOOGLE_CLIENT_SECRET  Desktop OAuth secret for stage files login
   GROK_SESSION_ID    groups streams per Grok session (also CLAUDE_SESSION_ID)
 
 Cloud board (set on the container, not on the laptop):
@@ -97,6 +104,10 @@ func Main() int {
 		return cmdClean(ctx, args)
 	case "share":
 		return cmdShare(ctx, args)
+	case "save":
+		return cmdSave(ctx, args)
+	case "files":
+		return cmdFiles(ctx, args)
 	case "cloud":
 		return cmdCloud(ctx, args)
 	case "demo":

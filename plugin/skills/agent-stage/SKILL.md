@@ -63,11 +63,22 @@ stage show --title "Plan" --kind markdown --file ./plan.md   # mermaid fences re
 stage show --title "Mock" --kind html --file ./mock.html
 stage show --title "Payload" --kind json --file ./body.json
 stage show --title "Screenshot" --kind image --file ./shot.png
+stage show --title "Clip" --kind audio --file ./take.wav
 stage show --title "Diff" --kind diff --file ./changes.diff
 stage show --title "App" --kind url --url http://localhost:3000
 ```
 
-Kind is inferred from `--file` extension when omitted. Stdin works without `--file`.
+Kind is inferred from `--file` extension when omitted. Stdin works without `--file`. `.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac` are audio. `.mp4` and `.webm` are video.
+
+## Save a stream the human wants to keep
+
+The human links Google Drive once with `stage files login`. When they ask to keep an image, sound, or clip, save that stream:
+
+```bash
+stage save <id>
+```
+
+The id is the `s_…` segment of the stream URL. Saving again updates the same Drive file.
 
 ## Do not wrap
 

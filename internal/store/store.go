@@ -17,15 +17,23 @@ const (
 	KindHTML     Kind = "html"
 	KindJSON     Kind = "json"
 	KindImage    Kind = "image"
+	KindAudio    Kind = "audio"
+	KindVideo    Kind = "video"
 	KindURL      Kind = "url"
 	KindText     Kind = "text"
 	KindDiff     Kind = "diff"
 )
 
+// Media reports kinds whose body is a file the window plays or shows,
+// rather than text that can be trimmed on a newline.
+func (k Kind) Media() bool {
+	return k == KindImage || k == KindAudio || k == KindVideo
+}
+
 func ParseKind(s string) (Kind, error) {
 	k := Kind(strings.ToLower(strings.TrimSpace(s)))
 	switch k {
-	case KindLog, KindMarkdown, KindHTML, KindJSON, KindImage, KindURL, KindText, KindDiff:
+	case KindLog, KindMarkdown, KindHTML, KindJSON, KindImage, KindAudio, KindVideo, KindURL, KindText, KindDiff:
 		return k, nil
 	case "":
 		return KindLog, nil
@@ -130,13 +138,15 @@ type Store struct {
 	subs       map[int]chan Event
 	nextSub    int
 	maxBytes   int
+	maxMedia   int
 	maxStreams int
 	dir        string
 }
 
 const (
-	DefaultMaxBytes   = 8 << 20
-	DefaultMaxStreams = 100
+	DefaultMaxBytes      = 8 << 20
+	DefaultMaxMediaBytes = 32 << 20
+	DefaultMaxStreams    = 100
 )
 
 func New() *Store {
@@ -144,8 +154,30 @@ func New() *Store {
 		streams:    make(map[string]*rec),
 		subs:       make(map[int]chan Event),
 		maxBytes:   DefaultMaxBytes,
+		maxMedia:   DefaultMaxMediaBytes,
 		maxStreams: DefaultMaxStreams,
 	}
+}
+
+// Limit is the maximum body size for a stream of this kind.
+// Text stays at 8 MiB. Image, audio, and video may be 32 MiB.
+func (s *Store) Limit(k Kind) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limitFor(k)
+}
+
+func (s *Store) limitFor(k Kind) int {
+	if k.Media() {
+		if s.maxMedia > 0 {
+			return s.maxMedia
+		}
+		return DefaultMaxMediaBytes
+	}
+	if s.maxBytes > 0 {
+		return s.maxBytes
+	}
+	return DefaultMaxBytes
 }
 
 func (s *Store) Create(req CreateRequest) (Stream, error) {
@@ -199,6 +231,16 @@ func (s *Store) Create(req CreateRequest) (Stream, error) {
 		s.setSessionTitleLocked(st.SessionID, st.SessionTitle)
 	}
 	return out, nil
+}
+
+func (s *Store) Head(id string) (Stream, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.streams[id]
+	if !ok {
+		return Stream{}, false
+	}
+	return r.meta.Clone(), true
 }
 
 func (s *Store) Get(id string) (Stream, []byte, bool) {
@@ -279,8 +321,8 @@ func (s *Store) SetContent(id string, data []byte, contentType string) (Stream, 
 	if !ok {
 		return Stream{}, fmt.Errorf("stream %s not found", id)
 	}
-	if len(data) > s.maxBytes {
-		return Stream{}, fmt.Errorf("content exceeds %d byte limit", s.maxBytes)
+	if limit := s.limitFor(r.meta.Kind); len(data) > limit {
+		return Stream{}, fmt.Errorf("content exceeds %d byte limit", limit)
 	}
 	r.buf = append(r.buf[:0], data...)
 	r.meta.Seq++

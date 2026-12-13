@@ -17,7 +17,7 @@ func cmdShow(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	title := fs.String("title", "", "stream title")
-	kindRaw := fs.String("kind", "", "log|markdown|html|json|image|url|text|diff")
+	kindRaw := fs.String("kind", "", "log|markdown|html|json|image|audio|video|url|text|diff")
 	file := fs.String("file", "", "path to load")
 	urlFlag := fs.String("url", "", "embed this URL (kind=url)")
 	open := fs.Bool("open", false, "open this stream in the browser")
@@ -84,13 +84,25 @@ func cmdShow(ctx context.Context, args []string) int {
 			meta["file"] = *file
 			ct = contentTypeFor(kind, *file)
 		} else {
-			body, err = io.ReadAll(io.LimitReader(os.Stdin, 8<<20))
+			limit := int64(store.DefaultMaxBytes)
+			if kind.Media() {
+				limit = int64(store.DefaultMaxMediaBytes)
+			}
+			body, err = io.ReadAll(io.LimitReader(os.Stdin, limit+1))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
 			}
+			if int64(len(body)) > limit {
+				fmt.Fprintf(os.Stderr, "content exceeds %d byte limit\n", limit)
+				return 1
+			}
 			ct = contentTypeFor(kind, "")
 		}
+	}
+	if limit := contentLimit(kind); len(body) > limit {
+		fmt.Fprintf(os.Stderr, "content exceeds %d byte limit\n", limit)
+		return 1
 	}
 
 	streamID := *id
@@ -131,6 +143,10 @@ func kindFromPath(path string) store.Kind {
 		return store.KindJSON
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp":
 		return store.KindImage
+	case ".mp3", ".wav", ".ogg", ".m4a", ".flac":
+		return store.KindAudio
+	case ".mp4", ".webm":
+		return store.KindVideo
 	case ".diff", ".patch":
 		return store.KindDiff
 	case ".log", ".out", ".txt":
@@ -155,6 +171,10 @@ func contentTypeFor(kind store.Kind, path string) string {
 		return "text/markdown; charset=utf-8"
 	case store.KindImage:
 		return "application/octet-stream"
+	case store.KindAudio:
+		return "audio/mpeg"
+	case store.KindVideo:
+		return "video/mp4"
 	default:
 		return "text/plain; charset=utf-8"
 	}
@@ -180,7 +200,28 @@ func mimeFromPath(path string) string {
 		return "image/svg+xml"
 	case ".bmp":
 		return "image/bmp"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
+	case ".ogg":
+		return "audio/ogg"
+	case ".m4a":
+		return "audio/mp4"
+	case ".flac":
+		return "audio/flac"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
 	default:
 		return ""
 	}
+}
+
+func contentLimit(kind store.Kind) int {
+	if kind.Media() {
+		return store.DefaultMaxMediaBytes
+	}
+	return store.DefaultMaxBytes
 }
