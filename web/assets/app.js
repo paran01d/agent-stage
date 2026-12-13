@@ -20,6 +20,11 @@ const state = {
   filter: "",
   seq: new Map(),
   logText: "",
+  mode: "live",
+  saved: [],
+  savedIds: new Set(),
+  selectedSaved: null,
+  files: { linked: false },
 };
 
 const els = {
@@ -37,6 +42,13 @@ const els = {
   follow: document.getElementById("follow"),
   search: document.getElementById("search"),
   searchWrap: document.getElementById("search-wrap"),
+  save: document.getElementById("save"),
+  drive: document.getElementById("drive"),
+  showLive: document.getElementById("show-live"),
+  showSaved: document.getElementById("show-saved"),
+  emptyLive: document.getElementById("empty-live"),
+  emptySaved: document.getElementById("empty-saved"),
+  emptySavedText: document.getElementById("empty-saved-text"),
   share: document.getElementById("share"),
   shareBar: document.getElementById("share-bar"),
   shareURL: document.getElementById("share-url"),
@@ -109,7 +121,7 @@ function byCreated(a, b) {
 function parseHash() {
   const raw = location.hash.replace(/^#/, "");
   const params = new URLSearchParams(raw);
-  return { s: params.get("s"), g: params.get("g") };
+  return { s: params.get("s"), g: params.get("g"), saved: params.get("saved") };
 }
 
 function hashId() {
@@ -187,6 +199,13 @@ function ordered() {
 }
 
 function renderRail() {
+  if (state.mode === "saved") {
+    renderSavedRail();
+    return;
+  }
+  if (els.showLive) els.showLive.classList.add("on");
+  if (els.showSaved) els.showSaved.classList.remove("on");
+  if (els.cleanWrap) els.cleanWrap.classList.remove("hidden");
   const groups = sessionGroups();
   const showGroups = groups.length > 1 || (groups.length === 1 && groups[0].id);
   els.sessionBar.classList.toggle("hidden", !showGroups);
@@ -246,6 +265,39 @@ function renderRail() {
   }
 }
 
+function renderSavedRail() {
+  if (els.showLive) els.showLive.classList.remove("on");
+  if (els.showSaved) els.showSaved.classList.add("on");
+  if (els.cleanWrap) els.cleanWrap.classList.add("hidden");
+  els.sessionBar.classList.add("hidden");
+  const items = state.saved;
+  els.count.textContent = items.length ? String(items.length) : "";
+  els.list.replaceChildren();
+  if (items.length === 0) {
+    els.railEmpty.classList.remove("hidden");
+    els.railEmpty.textContent = state.files.linked
+      ? "Nothing saved yet. Open a stream and press save."
+      : "Link Google Drive with stage files login.";
+    return;
+  }
+  els.railEmpty.classList.add("hidden");
+  for (const rec of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "stream done";
+    if (rec.stream_id === state.selectedSaved) btn.classList.add("active");
+    btn.innerHTML = `<span class="dot"></span>
+      <span><div class="name"></div><div class="meta"></div></span>
+      <span class="kind"></span>`;
+    btn.querySelector(".name").textContent = rec.title || rec.stream_id;
+    const when = formatWhen(rec.saved_at, false);
+    btn.querySelector(".meta").textContent = when || "saved";
+    btn.querySelector(".kind").textContent = rec.kind || "saved";
+    btn.addEventListener("click", () => openSaved(rec.stream_id));
+    els.list.appendChild(btn);
+  }
+}
+
 function selectGroup(id) {
   state.group = id;
   const streams = visibleStreams();
@@ -281,6 +333,15 @@ function whenLine(st) {
     parts.push(`active ${formatWhen(st.updated_at, true)} (${formatAge(st.updated_at)})`);
   }
   return parts.join(" · ");
+}
+
+function statusSource() {
+  if (state.mode === "saved") {
+    const rec = state.saved.find((r) => r.stream_id === state.selectedSaved);
+    if (!rec) return null;
+    return { status: "saved", bytes: rec.bytes, created_at: rec.saved_at, updated_at: rec.saved_at };
+  }
+  return state.streams.get(state.selected);
 }
 
 function statusLine(st) {
@@ -353,6 +414,7 @@ function formatBytes(n) {
 }
 
 async function select(id) {
+  state.mode = "live";
   if (id !== state.selected) clearPinnedStatus();
   if (!id || !state.streams.has(id)) {
     const groups = sessionGroups();
@@ -365,6 +427,8 @@ async function select(id) {
     setHash("");
     els.empty.classList.remove("hidden");
     els.pane.classList.add("hidden");
+    if (els.emptyLive) els.emptyLive.classList.remove("hidden");
+    if (els.emptySaved) els.emptySaved.classList.add("hidden");
     renderRail();
     return;
   }
@@ -455,6 +519,24 @@ async function renderPane() {
   els.searchWrap.classList.toggle("hidden", !isLog);
   els.follow.classList.toggle("on", state.follow);
   writeStatus(statusLine(st));
+  if (els.dismiss) els.dismiss.textContent = "remove";
+  if (els.share) els.share.classList.remove("hidden");
+  if (els.save) {
+    const on = state.savedIds.has(st.id);
+    els.save.classList.toggle("on", on);
+    els.save.classList.remove("hidden");
+    els.save.disabled = false;
+    els.save.textContent = on ? "saved" : "save";
+  }
+  const savedRec = state.saved.find((r) => r.stream_id === st.id);
+  if (els.drive) {
+    if (savedRec && savedRec.web_view_link) {
+      els.drive.href = savedRec.web_view_link;
+      els.drive.classList.remove("hidden");
+    } else {
+      els.drive.classList.add("hidden");
+    }
+  }
   hideShare();
   loadShare(st.id);
 
@@ -473,8 +555,8 @@ async function renderPane() {
       els.view.appendChild(iframe);
       return;
     }
-    if (st.kind === "image") {
-      els.view.innerHTML = `<div class="image-wrap"><img alt="" src="${streamAPI(st.id, "/content")}?seq=${st.seq}"></div>`;
+    if (st.kind === "image" || st.kind === "audio" || st.kind === "video") {
+      renderMedia(st.kind, `${streamAPI(st.id, "/content")}?seq=${st.seq}`);
       return;
     }
     if (st.kind === "html") {
@@ -515,12 +597,30 @@ async function renderPane() {
   }
 }
 
+function renderMedia(kind, src) {
+  els.view.replaceChildren();
+  const wrap = document.createElement("div");
+  wrap.className = kind === "image" ? "image-wrap" : "media-wrap";
+  if (kind === "image") {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = src;
+    wrap.appendChild(img);
+  } else {
+    const el = document.createElement(kind);
+    el.controls = true;
+    el.src = src;
+    wrap.appendChild(el);
+  }
+  els.view.appendChild(wrap);
+}
+
 async function loadLog(id) {
   const res = await fetch(streamAPI(id, "/content"));
   const text = await res.text();
   const fetchedSeq = Number(res.headers.get("X-Seq") || 0);
   const liveSeq = state.seq.get(id) || 0;
-  if (id !== state.selected) return;
+  if (state.mode !== "live" || id !== state.selected) return;
   if (liveSeq > fetchedSeq && state.logText.length >= text.length) {
     paintLog();
     return;
@@ -551,7 +651,7 @@ function paintLog() {
   const keepTop = state.follow ? 0 : els.view.scrollTop;
   suspendFollow = true;
   els.view.replaceChildren(pre);
-  const when = whenLine(state.streams.get(state.selected));
+  const when = whenLine(statusSource());
   writeStatus(`${shown} lines` + (filter ? ` matching “${state.filter}”` : "") + (when ? ` · ${when}` : ""));
   if (state.follow) els.view.scrollTop = els.view.scrollHeight;
   else els.view.scrollTop = keepTop;
@@ -938,6 +1038,20 @@ function applySessionTitle(sessionID, title) {
 }
 
 function applyEvent(ev) {
+  if (state.mode === "saved" && ev.type !== "focus") {
+    if (ev.type === "snapshot" && Array.isArray(ev.streams)) {
+      state.streams = new Map(ev.streams.map((s) => [s.id, s]));
+      return;
+    }
+    if (ev.type === "session") {
+      applySessionTitle(ev.session_id, ev.session_title);
+      if (ev.stream) upsert(ev.stream);
+      return;
+    }
+    if (ev.stream) upsert(ev.stream);
+    if (ev.type === "deleted" && ev.stream_id) state.streams.delete(ev.stream_id);
+    return;
+  }
   if (ev.type === "session") {
     applySessionTitle(ev.session_id, ev.session_title);
     if (ev.stream) upsert(ev.stream);
@@ -1057,7 +1171,7 @@ async function loadShare(id) {
 }
 
 async function shareSelected() {
-  if (shareToken) return;
+  if (shareToken || state.mode === "saved") return;
   const id = state.selected;
   if (!id || els.share.disabled) return;
   els.share.disabled = true;
@@ -1093,22 +1207,235 @@ els.shareCopy.addEventListener("click", async () => {
   setTimeout(() => { els.shareCopy.textContent = "copy link"; }, 1200);
 });
 els.copy.addEventListener("click", async () => {
-  const st = state.streams.get(state.selected);
-  if (!st) return;
-  const text = st.kind === "log" || st.kind === "diff" || st.kind === "text"
+  let kind = "";
+  let url = "";
+  if (state.mode === "saved") {
+    const rec = state.saved.find((r) => r.stream_id === state.selectedSaved);
+    if (!rec) return;
+    kind = rec.kind;
+    url = `/api/v1/archive/${encodeURIComponent(rec.stream_id)}/content`;
+  } else {
+    const st = state.streams.get(state.selected);
+    if (!st) return;
+    kind = st.kind;
+    url = streamAPI(st.id, "/content");
+  }
+  const text = kind === "log" || kind === "diff" || kind === "text"
     ? state.logText
-    : await (await fetch(streamAPI(st.id, "/content"))).text();
+    : await (await fetch(url)).text();
   const copied = await copyText(text);
   els.copy.textContent = copied ? "copied" : "copy failed";
   setTimeout(() => { els.copy.textContent = "copy"; }, 1200);
 });
 async function dismissSelected() {
-  if (shareToken) return;
+  if (shareToken || state.mode === "saved") return;
   const id = state.selected;
   if (!id) return;
   await fetch(`/api/v1/streams/${id}`, { method: "DELETE" });
 }
-els.dismiss.addEventListener("click", () => { dismissSelected(); });
+
+async function loadFiles() {
+  if (shareToken) return;
+  let res;
+  try {
+    res = await fetch("/api/v1/files");
+  } catch {
+    return;
+  }
+  if (res.status === 404) {
+    if (els.showSaved) els.showSaved.classList.add("hidden");
+    return;
+  }
+  if (!res.ok) return;
+  state.files = await res.json();
+  const arch = await fetch("/api/v1/archive");
+  if (!arch.ok) return;
+  const data = await arch.json();
+  state.saved = data.items || [];
+  state.savedIds = new Set(state.saved.map((r) => r.stream_id));
+}
+
+function rememberSaved(rec) {
+  if (!rec || !rec.stream_id) return;
+  state.savedIds.add(rec.stream_id);
+  const idx = state.saved.findIndex((r) => r.stream_id === rec.stream_id);
+  if (idx >= 0) state.saved[idx] = rec;
+  else state.saved.unshift(rec);
+}
+
+async function saveSelected() {
+  if (shareToken || state.mode === "saved") return;
+  const id = state.selected;
+  if (!id || !els.save || els.save.disabled) return;
+  els.save.disabled = true;
+  els.save.textContent = "saving…";
+  const res = await fetch(`/api/v1/streams/${encodeURIComponent(id)}/save`, { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) rememberSaved(data);
+  if (state.mode !== "live" || state.selected !== id) return;
+  if (res.status === 409 && data.linked === false) {
+    els.save.disabled = false;
+    els.save.textContent = "save";
+    els.status.textContent = "Link Google Drive with stage files login";
+    return;
+  }
+  if (!res.ok) {
+    els.save.disabled = false;
+    els.save.textContent = "save";
+    els.status.textContent = data.error || "save failed";
+    return;
+  }
+  rememberSaved(data);
+  els.save.disabled = false;
+  els.save.classList.add("on");
+  els.save.textContent = "saved";
+  if (data.web_view_link && els.drive) {
+    els.drive.href = data.web_view_link;
+    els.drive.classList.remove("hidden");
+  }
+}
+
+async function openSaved(id) {
+  state.mode = "saved";
+  state.selectedSaved = id || null;
+  const p = new URLSearchParams();
+  if (id) p.set("saved", id);
+  const next = p.toString() ? `#${p}` : "#";
+  if (location.hash !== next) history.replaceState(null, "", next);
+  const rec = state.saved.find((r) => r.stream_id === id);
+  renderRail();
+  if (!rec) {
+    els.empty.classList.remove("hidden");
+    els.pane.classList.add("hidden");
+    if (els.emptyLive) els.emptyLive.classList.add("hidden");
+    if (els.emptySaved) els.emptySaved.classList.remove("hidden");
+    if (els.emptySavedText) {
+      els.emptySavedText.textContent = state.files.linked
+        ? "Open a stream and press save. The copy stays in Google Drive after clean."
+        : "Run stage files login once, then press save on a stream.";
+    }
+    return;
+  }
+  els.empty.classList.add("hidden");
+  els.pane.classList.remove("hidden");
+  await renderSaved(rec);
+}
+
+async function renderSaved(rec) {
+  const st = {
+    id: rec.stream_id,
+    title: rec.title,
+    kind: rec.kind,
+    bytes: rec.bytes,
+    status: "saved",
+    created_at: rec.saved_at,
+    updated_at: rec.saved_at,
+  };
+  els.title.textContent = st.title || st.id;
+  const sub = [];
+  if (rec.session_title) sub.push(rec.session_title);
+  if (rec.name) sub.push(rec.name);
+  else sub.push(st.kind || "saved");
+  els.subtitle.textContent = sub.join(" · ");
+  const url = `/api/v1/archive/${encodeURIComponent(rec.stream_id)}/content`;
+  els.raw.href = url;
+  els.follow.classList.add("hidden");
+  els.searchWrap.classList.add("hidden");
+  hideShare();
+  if (els.share) els.share.classList.add("hidden");
+  if (els.save) els.save.classList.add("hidden");
+  if (els.dismiss) els.dismiss.textContent = "drop";
+  if (els.drive) {
+    if (rec.web_view_link) {
+      els.drive.href = rec.web_view_link;
+      els.drive.classList.remove("hidden");
+    } else els.drive.classList.add("hidden");
+  }
+  els.status.textContent = statusLine(st);
+  if (st.kind === "image" || st.kind === "audio" || st.kind === "video") {
+    renderMedia(st.kind, url);
+    return;
+  }
+  if (st.kind === "url") {
+    const raw = (await (await fetch(url)).text()).trim();
+    if (state.mode !== "saved" || state.selectedSaved !== rec.stream_id) return;
+    els.view.replaceChildren();
+    const iframe = document.createElement("iframe");
+    iframe.className = "frame";
+    iframe.src = raw;
+    iframe.title = st.title;
+    els.view.appendChild(iframe);
+    return;
+  }
+  const raw = await (await fetch(url)).text();
+  if (state.mode !== "saved" || state.selectedSaved !== rec.stream_id) return;
+  if (st.kind === "log" || st.kind === "diff" || st.kind === "text") {
+    state.logText = raw;
+    paintLog();
+    return;
+  }
+  if (st.kind === "html") {
+    els.view.replaceChildren();
+    const iframe = document.createElement("iframe");
+    iframe.className = "frame";
+    iframe.sandbox = "allow-scripts allow-forms";
+    iframe.srcdoc = raw;
+    iframe.title = st.title;
+    els.view.appendChild(iframe);
+    return;
+  }
+  if (st.kind === "markdown") {
+    const div = document.createElement("article");
+    div.className = "doc";
+    div.innerHTML = renderMarkdown(raw);
+    els.view.replaceChildren(div);
+    await paintMermaid(div);
+    return;
+  }
+  const pre = document.createElement("pre");
+  pre.className = "json";
+  if (st.kind === "json") {
+    try { pre.textContent = JSON.stringify(JSON.parse(raw), null, 2); }
+    catch { pre.textContent = raw; }
+  } else pre.textContent = raw;
+  els.view.replaceChildren(pre);
+}
+
+async function dropSelected() {
+  if (shareToken || state.mode !== "saved") return;
+  const id = state.selectedSaved;
+  if (!id) return;
+  const rec = state.saved.find((r) => r.stream_id === id);
+  const name = rec && rec.title ? rec.title : id;
+  if (!window.confirm(`Drop “${name}” from Google Drive?`)) return;
+  const res = await fetch(`/api/v1/archive/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!res.ok && res.status !== 204) {
+    const data = await res.json().catch(() => ({}));
+    els.status.textContent = data.error || "drop failed";
+    return;
+  }
+  const idx = state.saved.findIndex((r) => r.stream_id === id);
+  state.saved = state.saved.filter((r) => r.stream_id !== id);
+  state.savedIds.delete(id);
+  const next = state.saved[idx] || state.saved[idx - 1];
+  await openSaved(next ? next.stream_id : "");
+}
+
+if (els.save) els.save.addEventListener("click", () => { saveSelected(); });
+if (els.showLive) els.showLive.addEventListener("click", () => {
+  const id = state.selected && state.streams.has(state.selected) ? state.selected : visibleStreams()[0]?.id;
+  select(id || null);
+});
+if (els.showSaved) els.showSaved.addEventListener("click", async () => {
+  await loadFiles();
+  const keep = state.saved.some((r) => r.stream_id === state.selectedSaved);
+  const id = keep ? state.selectedSaved : (state.saved[0] && state.saved[0].stream_id) || "";
+  await openSaved(id);
+});
+els.dismiss.addEventListener("click", () => {
+  if (state.mode === "saved") dropSelected();
+  else dismissSelected();
+});
 els.clearEnded.addEventListener("click", async () => {
   closeCleanMenu();
   for (const st of visibleStreams()) {
@@ -1283,6 +1610,10 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     els.search.focus();
   }
+  if (e.key === "a" && !inField(e)) {
+    e.preventDefault();
+    saveSelected();
+  }
   if (e.key === "s" && !inField(e)) {
     e.preventDefault();
     shareSelected();
@@ -1296,9 +1627,17 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "x" && !inField(e)) {
     e.preventDefault();
-    dismissSelected();
+    if (state.mode === "saved") dropSelected();
+    else dismissSelected();
   }
   if ((e.key === "j" || e.key === "k") && !inField(e)) {
+    if (state.mode === "saved") {
+      const ids = state.saved.map((r) => r.stream_id);
+      const idx = ids.indexOf(state.selectedSaved);
+      const next = e.key === "j" ? idx + 1 : idx - 1;
+      if (ids[next]) openSaved(ids[next]);
+      return;
+    }
     const ids = visibleStreams().map((s) => s.id);
     const idx = ids.indexOf(state.selected);
     const next = e.key === "j" ? idx + 1 : idx - 1;
@@ -1330,7 +1669,14 @@ async function boot() {
     if (els.shell) els.shell.classList.add("hidden");
     return;
   }
+  await loadFiles();
+  const h = parseHash();
+  if (h.saved) {
+    state.mode = "saved";
+    state.selectedSaved = h.saved;
+  }
   connect();
+  if (state.mode === "saved") await openSaved(state.selectedSaved);
 }
 
 if (els.login) {
@@ -1355,6 +1701,7 @@ if (els.login) {
 boot();
 setInterval(() => {
   renderRail();
+  if (state.mode === "saved") return;
   const cur = state.streams.get(state.selected);
   if (!cur || els.pane.classList.contains("hidden")) return;
   const isLog = cur.kind === "log" || cur.kind === "diff" || cur.kind === "text";

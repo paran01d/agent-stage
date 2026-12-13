@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/paran01d/agent-stage/internal/archive"
 	"github.com/paran01d/agent-stage/internal/cloudlink"
 	"github.com/paran01d/agent-stage/internal/store"
 )
@@ -31,6 +32,8 @@ type Server struct {
 	Logger    *log.Logger
 	Shares    Sharer
 	Cloud     cloudlink.Control
+	Archive   *archive.Book
+	Drive     Drive
 	Token     string
 	PublicURL string
 	// ViewerURL is the origin printed in stream links. The local daemon
@@ -96,6 +99,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/streams/{id}/share", s.handleShareGet)
 	mux.HandleFunc("POST /api/v1/streams/{id}/share", s.handleShareStart)
 	mux.HandleFunc("DELETE /api/v1/streams/{id}/share", s.handleShareStop)
+	mux.HandleFunc("POST /api/v1/streams/{id}/save", s.handleSave)
+	mux.HandleFunc("GET /api/v1/files", s.handleFilesStatus)
+	mux.HandleFunc("GET /api/v1/archive", s.handleArchiveList)
+	mux.HandleFunc("GET /api/v1/archive/{id}", s.handleArchiveGet)
+	mux.HandleFunc("GET /api/v1/archive/{id}/content", s.handleArchiveContent)
+	mux.HandleFunc("DELETE /api/v1/archive/{id}", s.handleArchiveDelete)
 	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
 	mux.HandleFunc("GET /api/v1/cloud", s.handleCloudGet)
 	mux.HandleFunc("POST /api/v1/cloud", s.handleCloudPost)
@@ -353,9 +362,19 @@ func (s *Server) handleAppend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutContent(w http.ResponseWriter, r *http.Request) {
-	body, err := readBody(r)
+	id := r.PathValue("id")
+	head, ok := s.Store.Head(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, errors.New("stream not found"))
+		return
+	}
+	body, err := readLimited(r, s.Store.Limit(head.Kind))
 	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, err)
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "exceeds") {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err)
 		return
 	}
 	ct := r.Header.Get("Content-Type")
@@ -386,6 +405,10 @@ func (s *Server) handleGetContent(w http.ResponseWriter, r *http.Request) {
 			ct = "application/json"
 		case store.KindImage:
 			ct = "application/octet-stream"
+		case store.KindAudio:
+			ct = "audio/mpeg"
+		case store.KindVideo:
+			ct = "video/mp4"
 		default:
 			ct = "text/plain; charset=utf-8"
 		}
@@ -451,6 +474,18 @@ func readJSON(r *http.Request, dest any) error {
 func readBody(r *http.Request) ([]byte, error) {
 	defer r.Body.Close()
 	return io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+}
+
+func readLimited(r *http.Request, limit int) ([]byte, error) {
+	defer r.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > limit {
+		return nil, fmt.Errorf("content exceeds %d byte limit", limit)
+	}
+	return b, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

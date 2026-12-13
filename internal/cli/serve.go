@@ -10,9 +10,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/paran01d/agent-stage/internal/archive"
 	"github.com/paran01d/agent-stage/internal/cloudlink"
 	"github.com/paran01d/agent-stage/internal/config"
 	"github.com/paran01d/agent-stage/internal/daemon"
+	"github.com/paran01d/agent-stage/internal/drive"
 	cloudpump "github.com/paran01d/agent-stage/internal/pump"
 	"github.com/paran01d/agent-stage/internal/server"
 	"github.com/paran01d/agent-stage/internal/store"
@@ -77,6 +79,21 @@ func cmdServe(ctx context.Context, args []string) int {
 
 	srv := server.New(st, web.FS)
 	srv.ViewerURL = info.TailscaleURL
+	book := archive.NewBook(config.ArchivePath())
+	if err := book.Load(); err != nil {
+		fmt.Fprintf(os.Stderr, "archive index: %v\n", err)
+	}
+	srv.Archive = book
+	creds, err := config.LoadGoogleClient()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "google client: %v\n", err)
+	}
+	srv.Drive = drive.New(drive.Options{
+		ClientID: creds.ClientID,
+		Secret:   creds.ClientSecret,
+		Load:     config.LoadGoogle,
+		Store:    config.SaveGoogle,
+	})
 	srv.SetBaseContext(runCtx)
 	ctrl := cloudpump.NewController(st)
 	srv.Cloud = ctrl

@@ -36,7 +36,7 @@ func (s *Store) load() error {
 		if !ent.IsDir() || !safeID(ent.Name()) {
 			continue
 		}
-		r, ok := readStreamDir(filepath.Join(s.dir, ent.Name()), s.maxBytes)
+		r, ok := readStreamDir(filepath.Join(s.dir, ent.Name()), s.maxBytes, s.maxMedia)
 		if !ok {
 			continue
 		}
@@ -63,7 +63,7 @@ func (s *Store) load() error {
 	return nil
 }
 
-func readStreamDir(dir string, maxBytes int) (*rec, bool) {
+func readStreamDir(dir string, maxBytes, maxMedia int) (*rec, bool) {
 	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		return nil, false
@@ -76,12 +76,26 @@ func readStreamDir(dir string, maxBytes int) (*rec, bool) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, false
 	}
-	if len(body) > maxBytes {
-		drop := len(body) - maxBytes
-		if i := indexByteFrom(body, '\n', drop); i >= 0 && i < len(body)-1 {
-			drop = i + 1
+	limit := maxBytes
+	if st.Kind.Media() {
+		limit = maxMedia
+	}
+	if limit <= 0 {
+		limit = DefaultMaxBytes
+		if st.Kind.Media() {
+			limit = DefaultMaxMediaBytes
 		}
-		body = body[drop:]
+	}
+	if len(body) > limit {
+		if st.Kind.Media() {
+			body = nil
+		} else {
+			drop := len(body) - limit
+			if i := indexByteFrom(body, '\n', drop); i >= 0 && i < len(body)-1 {
+				drop = i + 1
+			}
+			body = body[drop:]
+		}
 		st.Truncated = true
 	}
 	st.Bytes = len(body)

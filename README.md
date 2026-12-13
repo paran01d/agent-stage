@@ -74,11 +74,13 @@ Each stream row shows when it opened and how long it has been open. A session ch
 | `stage clean --older 1d` | Remove streams with no update for longer than that (`12h`, `30m`, `1w`, `1 day`). A silent "running" stream is included; one that is still writing is kept |
 | `stage clean --finished` | Remove streams that are not running, in every session |
 | `stage share <id>` | Copy a cloud link for one stream (`stage cloud login` first) |
+| `stage save [id]` | Copy one stream into the linked Google Drive folder. With no id, list saved streams |
+| `stage files login` | Link this machine to Google Drive (`status` and `logout` too) |
 | `stage cloud login --url URL --token TOKEN` | Send this machine's streams to the shared board |
 | `stage cloud status` / `logout` / `url` | Pump control |
 | `stage demo` | Push a sample log, markdown page, and HTML card |
 
-Kinds: `log`, `markdown` (including ` ```mermaid ` fences), `html`, `json`, `image`, `url`, `text`, `diff`.
+Kinds: `log`, `markdown` (including ` ```mermaid ` fences), `html`, `json`, `image`, `audio`, `video`, `url`, `text`, `diff`.
 
 Streams are grouped by agent session (`GROK_SESSION_ID` / `CLAUDE_SESSION_ID`, or `--session`). The UI shows one chip per session and only that session's panes. Grok `/rename` (and auto-generated titles) update the chip while the daemon is running.
 
@@ -98,6 +100,23 @@ stage share s_abc123
 `stage share <id>` and the **share** button (`s`) return `https://<board>/s/<token>`. The token is the secret. Opening it shows that one stream in the real UI, including a stream that is still running. A second share of the same stream returns the same link. `stage share --stop <id>` revokes it.
 
 The board itself asks for the agent token once and stores it in a cookie. Share links do not carry that token. Two laptops show up as separate session chips, with the machine name on the chip.
+
+## Save a stream
+
+`stage files login` links this machine to a Google Drive folder named `agent-stage`. The scope is `drive.file`, so the app only sees files it created. The refresh token stays in `~/.agent-stage/google.json`.
+
+```bash
+stage files login
+stage save s_abc123
+```
+
+The **save** button (key `a`) copies that stream. Saving again updates the same Drive file, named `YYYY-MM-DD <title>.<ext>`. **clean** and **remove** still drop the live stream. **Saved** opens the copy, under the stream's own title, after the live stream is gone. **drop** trashes that Drive file.
+
+`stage show` plays `.mp3`, `.wav`, `.ogg`, `.m4a`, `.flac`, `.mp4`, and `.webm`. Text stays capped at 8 MiB. Images, audio, and video may be up to 32 MiB.
+
+One-time setup in the Google Cloud project: enable the Drive API, add this account as a test user on the OAuth consent screen, and create a Desktop client. Put the client id and secret in `STAGE_GOOGLE_CLIENT_ID` and `STAGE_GOOGLE_CLIENT_SECRET`, or in `~/.agent-stage/google-client.json` as `client_id` and `client_secret`.
+
+The cloud board does not get this link. Saved is on the local daemon.
 
 Nothing is sent until you log in. The container is one instance (`--max-instances=1`) with the board in memory, snapshotted to a private GCS bucket about once a second. Deploy it with `make cloud-deploy` (see `scripts/cloud-deploy.sh`). The GCP account is the deploy identity. Viewers use the agent token, not Google sign-in.
 
@@ -146,3 +165,5 @@ plugin/             Grok + Claude plugin (skill, /stage command, session hook)
 | `AGENT_STAGE_BIND` | `127.0.0.1` |
 | `AGENT_STAGE_URL` | `http://127.0.0.1:$PORT` |
 | `AGENT_STAGE_HOME` | `~/.agent-stage` |
+| `STAGE_GOOGLE_CLIENT_ID` | Desktop OAuth client for `stage files login` |
+| `STAGE_GOOGLE_CLIENT_SECRET` | Desktop OAuth secret for `stage files login` |
